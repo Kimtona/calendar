@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { CalendarGrid, type GridHandle } from './CalendarGrid'
 import { EventEditor } from './EventEditor'
-import { MonthGrid } from './MonthGrid'
 import { Settings } from './Settings'
 import { inkFor } from './colors'
 import {
@@ -14,7 +14,8 @@ import {
   type CalendarData,
   type CalendarEvent,
 } from './data'
-import { firstOfMonth, formatDay, monthLabel, monthOf, today as getToday, weeksOf, type Day } from './dates'
+import { firstOfMonth, formatDay, monthLabel, monthOf, today as getToday, type Day } from './dates'
+import { insertEvent } from './layout'
 
 interface Notice {
   text: string
@@ -29,6 +30,8 @@ export function App() {
   const [editor, setEditor] = useState<{ draft: CalendarEvent; isNew: boolean } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+
+  const grid = useRef<GridHandle>(null)
 
   const colors = paletteColors(data)
   const accent = colors[data.activeSlot]!
@@ -70,7 +73,7 @@ export function App() {
     update({
       events: data.events.some((e) => e.id === event.id)
         ? data.events.map((e) => (e.id === event.id ? event : e))
-        : [...data.events, event],
+        : insertEvent(data.events, event),
     })
 
   const draftFor = (start: Day, end: Day): CalendarEvent => ({
@@ -83,6 +86,7 @@ export function App() {
 
   function addEvent() {
     const day = monthOf(today) === month ? today : firstOfMonth(month)
+    grid.current!.reveal(day, day)
     setEditor({ draft: draftFor(day, day), isNew: true })
   }
 
@@ -91,9 +95,7 @@ export function App() {
     const event = { ...editor.draft, title: editor.draft.title.trim() }
     putEvent(event)
     setEditor(null)
-    // Show the event if its new dates are off screen.
-    const weeks = weeksOf(month)
-    if (event.end < weeks[0]! || event.start > weeks.at(-1)! + 6) setMonth(monthOf(event.start))
+    grid.current!.reveal(event.start, event.end, true)
   }
 
   function deleteEvent() {
@@ -107,9 +109,10 @@ export function App() {
     setSettingsOpen(false)
     try {
       const { data: incoming, skipped } = deserialize(await file.text())
-      // Merge by id: nothing already in the calendar is lost.
-      const events = new Map([...data.events, ...incoming.events].map((e) => [e.id, e]))
-      setData({ ...incoming, events: [...events.values()] })
+      // Merge by id: nothing already in the calendar is lost, and the file's order is kept.
+      const ids = new Set(incoming.events.map((e) => e.id))
+      const others = data.events.filter((e) => !ids.has(e.id))
+      setData({ ...incoming, events: [...others, ...incoming.events] })
       const count = incoming.events.length
       setNotice({
         text: `${count} ${count === 1 ? 'event' : 'events'} imported${skipped ? `, ${skipped} unreadable` : ''}`,
@@ -134,7 +137,7 @@ export function App() {
   const events = !editor
     ? data.events
     : editor.isNew
-      ? [...data.events, editor.draft]
+      ? insertEvent(data.events, editor.draft)
       : data.events.map((e) => (e.id === editor.draft.id ? editor.draft : e))
 
   return (
@@ -142,13 +145,13 @@ export function App() {
       <header>
         <h1 aria-live="polite">{monthLabel(month)}</h1>
         <nav aria-label="Month">
-          <button type="button" className="icon-button" aria-label="Previous month" onClick={() => setMonth(month - 1)}>
+          <button type="button" className="icon-button" aria-label="Previous month" onClick={() => grid.current!.step(-1)}>
             <svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5" /></svg>
           </button>
-          <button type="button" className="text-button" onClick={() => setMonth(monthOf(today))}>
+          <button type="button" className="text-button" onClick={() => grid.current!.goToToday()}>
             Today
           </button>
-          <button type="button" className="icon-button" aria-label="Next month" onClick={() => setMonth(month + 1)}>
+          <button type="button" className="icon-button" aria-label="Next month" onClick={() => grid.current!.step(1)}>
             <svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" /></svg>
           </button>
         </nav>
@@ -162,14 +165,16 @@ export function App() {
         </button>
       </header>
 
-      <MonthGrid
+      <CalendarGrid
+        ref={grid}
         month={month}
         today={today}
         events={events}
         colors={colors}
         draftFor={draftFor}
+        onMonth={setMonth}
         onCreate={(draft) => setEditor({ draft, isNew: true })}
-        onChange={putEvent}
+        onChange={(change) => update({ events: change(data.events) })}
         onOpen={(event) => setEditor({ draft: event, isNew: false })}
       />
 

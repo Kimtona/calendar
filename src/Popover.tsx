@@ -13,6 +13,15 @@ interface Props {
   children: ReactNode
 }
 
+/** An event can have a bar in many weeks, some scrolled out of sight: take the first visible one. */
+function findAnchor(selector: string) {
+  for (const element of document.querySelectorAll(selector)) {
+    const rect = element.getBoundingClientRect()
+    const view = element.closest('.grid')?.getBoundingClientRect()
+    if (!view || (rect.bottom > view.top && rect.top < view.bottom)) return rect
+  }
+}
+
 /** A native modal dialog placed beside its anchor. The backdrop is the "outside". */
 export function Popover({ label, anchor, align = 'start', onDismiss, onEscape, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -22,7 +31,7 @@ export function Popover({ label, anchor, align = 'start', onDismiss, onEscape, c
     dialog.showModal()
 
     // The anchor can move while the form changes, so measure it once and stay put.
-    const target = document.querySelector(anchor)?.getBoundingClientRect()
+    const target = findAnchor(anchor)
     const place = () => {
       const { width, height } = dialog.getBoundingClientRect()
       const clamp = (v: number, max: number) => Math.max(MARGIN, Math.min(v, max - MARGIN))

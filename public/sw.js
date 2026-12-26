@@ -6,7 +6,9 @@ const FILES = ['./', './manifest.webmanifest', './icon.svg', './favicon.png', '.
 const PATIENCE = 3000
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)))
+  // Skip the browser's own cache, which can still hold the previous version.
+  const files = FILES.map((file) => new Request(file, { cache: 'reload' }))
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(files)))
   self.skipWaiting()
 })
 
@@ -26,7 +28,8 @@ self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET' || !request.url.startsWith(self.registration.scope)) return
 
-  const network = fetch(request).then(async (response) => {
+  // Pages lets the browser reuse files for ten minutes; ask the server instead.
+  const network = fetch(request, { cache: 'no-cache' }).then(async (response) => {
     if (response.ok) {
       const copy = response.clone()
       await (await caches.open(CACHE)).put(request, copy)

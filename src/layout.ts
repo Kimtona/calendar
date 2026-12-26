@@ -1,5 +1,5 @@
 import type { CalendarEvent } from './data'
-import type { Day } from './dates'
+import { weekOf, type Day } from './dates'
 
 export interface Segment {
   event: CalendarEvent
@@ -10,27 +10,85 @@ export interface Segment {
   endsHere: boolean
 }
 
-/** Places a week's events in the first free lane, earliest and longest first. */
-export function layoutWeek(events: CalendarEvent[], weekStart: Day) {
+const overlap = (a: CalendarEvent, b: CalendarEvent) => a.start <= b.end && b.start <= a.end
+
+/**
+ * Lays out one week. The order of `events` is the order on screen: of two events
+ * that share a day, the earlier one in the list is always the higher one.
+ */
+export function layoutWeek(events: CalendarEvent[], weekStart: Day): Segment[] {
   const weekEnd = weekStart + 6
-  const laneEnds: Day[] = []
-  const segments: Segment[] = events
-    .filter((e) => e.start <= weekEnd && e.end >= weekStart)
-    .sort((a, b) => a.start - b.start || b.end - a.end)
-    .map((event) => {
-      const from = Math.max(event.start, weekStart)
-      const to = Math.min(event.end, weekEnd)
-      let lane = laneEnds.findIndex((end) => end < from)
-      if (lane < 0) lane = laneEnds.length
-      laneEnds[lane] = to
-      return {
-        event,
-        lane,
-        column: from - weekStart,
-        span: to - from + 1,
-        startsHere: from === event.start,
-        endsHere: to === event.end,
-      }
+  const segments: Segment[] = []
+  for (const event of events) {
+    if (event.start > weekEnd || event.end < weekStart) continue
+    const from = Math.max(event.start, weekStart)
+    const to = Math.min(event.end, weekEnd)
+    const column = from - weekStart
+    const span = to - from + 1
+    let lane = 0
+    for (const s of segments) {
+      if (s.column < column + span && column < s.column + s.span) lane = Math.max(lane, s.lane + 1)
+    }
+    segments.push({
+      event,
+      column,
+      span,
+      lane,
+      startsHere: from === event.start,
+      endsHere: to === event.end,
     })
-  return { segments, lanes: laneEnds.length }
+  }
+  return segments
 }
+
+/**
+ * Puts `event` below the events in `above` and above those in `below`, given by id.
+ * Every other pair of overlapping events keeps its order unless that is impossible.
+ */
+export function place(
+  events: CalendarEvent[],
+  event: CalendarEvent,
+  above: Set<string>,
+  below: Set<string>,
+): CalendarEvent[] {
+  const index = events.findIndex((e) => e.id === event.id)
+  const rest = events.filter((e) => e.id !== event.id)
+
+  // Whatever sits above an event in `above` has to stay above it.
+  const pinned: CalendarEvent[] = []
+  for (const e of rest.toReversed()) {
+    if (!below.has(e.id) && (above.has(e.id) || pinned.some((p) => overlap(p, e)))) pinned.push(e)
+  }
+  const keep = new Set(pinned)
+
+  const before: CalendarEvent[] = []
+  const after: CalendarEvent[] = []
+  rest.forEach((e, i) => {
+    const wasBelow = index >= 0 && i >= index && overlap(e, event)
+    const goesBelow = below.has(e.id) || wasBelow || after.some((a) => overlap(a, e))
+    if (goesBelow && !keep.has(e)) after.push(e)
+    else before.push(e)
+  })
+  return [...before, event, ...after]
+}
+
+/** Adds an event in the first free lane of its first week, without moving the others there. */
+export function insertEvent(events: CalendarEvent[], event: CalendarEvent): CalendarEvent[] {
+  const neighbours = layoutWeek(events, weekOf(event.start)).filter((s) => overlap(s.event, event))
+  const taken = new Set(neighbours.map((s) => s.lane))
+  let lane = 0
+  while (taken.has(lane)) lane++
+  const ids = (list: Segment[]) => new Set(list.map((s) => s.event.id))
+  return place(
+    events,
+    event,
+    ids(neighbours.filter((s) => s.lane < lane)),
+    ids(neighbours.filter((s) => s.lane > lane)),
+  )
+}
+
+/** Orders events from before manual ordering the way they used to be drawn. */
+export const defaultOrder = (events: CalendarEvent[]) =>
+  events
+    .toSorted((a, b) => a.start - b.start || b.end - a.end)
+    .reduce<CalendarEvent[]>(insertEvent, [])

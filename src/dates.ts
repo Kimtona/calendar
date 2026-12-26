@@ -35,6 +35,8 @@ export const firstOfMonth = (month: Month): Day => Date.UTC(1970, month, 1) / MS
 export const monthLabel = (month: Month) =>
   format(firstOfMonth(month), { month: 'long', year: 'numeric' })
 
+export const shortMonth = (day: Day) => format(day, { month: 'short' })
+
 export const longLabel = (day: Day) =>
   format(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
 
@@ -42,12 +44,5 @@ function format(day: Day, options: Intl.DateTimeFormatOptions) {
   return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(day * MS)
 }
 
-/** First day of every Monday-based week that touches the month. */
-export function weeksOf(month: Month): Day[] {
-  const first = firstOfMonth(month)
-  const last = firstOfMonth(month + 1) - 1
-  const weekday = (new Date(first * MS).getUTCDay() + 6) % 7
-  const weeks: Day[] = []
-  for (let start = first - weekday; start <= last; start += 7) weeks.push(start)
-  return weeks
-}
+/** The Monday on or before a day. Day 0 was a Thursday. */
+export const weekOf = (day: Day): Day => day - ((((day + 3) % 7) + 7) % 7)

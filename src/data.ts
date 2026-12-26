@@ -1,5 +1,6 @@
 import { PALETTE_NAMES, PRESETS, parseHex, type PaletteName } from './colors'
 import { formatDay, parseDay, type Day } from './dates'
+import { defaultOrder } from './layout'
 
 /** A number points at a palette slot and follows palette changes; a string is a fixed HEX. */
 export type EventColor = number | string
@@ -13,6 +14,7 @@ export interface CalendarEvent {
 }
 
 export interface CalendarData {
+  /** In display order: where events share a day, earlier ones are drawn higher. */
   events: CalendarEvent[]
   palette: PaletteName
   customColors: string[]
@@ -36,13 +38,16 @@ export const resolveColor = (color: EventColor, colors: readonly string[]) =>
 export const newId = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
 
+/** Version 1 had no meaningful event order; everything else is the same. */
+const VERSION = 2
+
 export function serialize(data: CalendarData): string {
   const events = data.events.map((e) => ({
     ...e,
     start: formatDay(e.start),
     end: formatDay(e.end),
   }))
-  return JSON.stringify({ version: 1, ...data, events }, null, 2)
+  return JSON.stringify({ version: VERSION, ...data, events }, null, 2)
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -66,7 +71,7 @@ function readEvent(raw: unknown): CalendarEvent | null {
 }
 
 /** Throws when the text is not a calendar file; unreadable events are counted, not kept. */
-export function deserialize(text: string): { data: CalendarData; skipped: number } {
+export function deserialize(text: string): { data: CalendarData; skipped: number; ordered: boolean } {
   const raw: unknown = JSON.parse(text)
   if (!isRecord(raw) || !Array.isArray(raw.events)) throw new Error('Not a calendar file')
 
@@ -79,11 +84,13 @@ export function deserialize(text: string): { data: CalendarData; skipped: number
   }
 
   const custom = Array.isArray(raw.customColors) ? raw.customColors.map(parseHex) : []
+  const ordered = typeof raw.version === 'number' && raw.version >= 2
   const palette = PALETTE_NAMES.find((name) => name === raw.palette)
   return {
     skipped,
+    ordered,
     data: {
-      events: [...events.values()],
+      events: ordered ? [...events.values()] : defaultOrder([...events.values()]),
       palette: palette ?? EMPTY.palette,
       customColors: EMPTY.customColors.map((fallback, i) => custom[i] ?? fallback),
       activeSlot: isSlot(raw.activeSlot) ? raw.activeSlot : 0,
@@ -98,8 +105,10 @@ export function load(): CalendarData {
   try {
     text = localStorage.getItem(STORAGE_KEY)
     if (!text) return EMPTY
-    const { data, skipped } = deserialize(text)
+    const { data, skipped, ordered } = deserialize(text)
     if (skipped) localStorage.setItem(`${STORAGE_KEY}.backup`, text)
+    // Keep the data as the previous version of the app left it.
+    if (!ordered) localStorage.setItem(`${STORAGE_KEY}.v1`, text)
     return data
   } catch {
     // Keep whatever was there, since the next save replaces it.
