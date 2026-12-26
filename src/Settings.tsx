@@ -2,10 +2,10 @@ import { useRef } from 'react'
 import { HexInput } from './HexInput'
 import { Popover } from './Popover'
 import { PALETTE_NAMES, PRESETS, type PaletteName } from './colors'
-import type { CalendarData } from './data'
+import type { PaletteSettings } from './data'
 
 interface Props {
-  data: CalendarData
+  settings: PaletteSettings
   onPalette: (palette: PaletteName) => void
   onCustomColors: (colors: string[]) => void
   onImport: (file: File) => void
@@ -13,7 +13,7 @@ interface Props {
   onClose: () => void
 }
 
-export function Settings({ data, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
+export function Settings({ settings, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
   const file = useRef<HTMLInputElement>(null)
 
   return (
@@ -25,27 +25,27 @@ export function Settings({ data, onPalette, onCustomColors, onImport, onExport, 
               key={name}
               type="button"
               className="palette-option"
-              aria-pressed={data.palette === name}
+              aria-pressed={settings.palette === name}
               onClick={() => onPalette(name)}
             >
               <span>{name}</span>
               <span className="dots">
-                {(name === 'Custom' ? data.customColors : PRESETS[name]).map((color, i) => (
+                {(name === 'Custom' ? settings.customColors : PRESETS[name]).map((color, i) => (
                   <i key={i} style={{ background: color }} />
                 ))}
               </span>
             </button>
           ))}
         </div>
-        {data.palette === 'Custom' && (
+        {settings.palette === 'Custom' && (
           <div className="custom-colors">
-            {data.customColors.map((color, i) => (
+            {settings.customColors.map((color, i) => (
               <label key={i}>
                 <i style={{ background: color }} />
                 <HexInput
                   label={`Custom color ${i + 1}`}
                   value={color}
-                  onChange={(hex) => onCustomColors(data.customColors.with(i, hex))}
+                  onChange={(hex) => onCustomColors(settings.customColors.with(i, hex))}
                 />
               </label>
             ))}

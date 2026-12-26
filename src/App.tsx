@@ -1,55 +1,78 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarGrid, type GridHandle } from './CalendarGrid'
 import { EventEditor } from './EventEditor'
+import { ModeMenu } from './ModeMenu'
+import { Chevron } from './Pick'
 import { Settings } from './Settings'
 import { inkFor } from './colors'
 import {
-  STORAGE_KEY,
+  ALL,
+  ME,
   deserialize,
-  load,
+  mergeFile,
+  moveToMode,
   newId,
   paletteColors,
-  save,
+  resolveColor,
   serialize,
   type CalendarData,
   type CalendarEvent,
+  type Mode,
 } from './data'
 import { firstOfMonth, formatDay, monthLabel, monthOf, today as getToday, type Day } from './dates'
 import { insertEvent } from './layout'
+import { load, loadView, save, saveView, watch, type View } from './storage'
 
 interface Notice {
   text: string
-  /** State to go back to when Undo is pressed. */
-  undo?: CalendarData
+  undo?: () => void
 }
 
 export function App() {
   const [data, setData] = useState(load)
+  const [view, setView] = useState(loadView)
   const [today, setToday] = useState(getToday)
   const [month, setMonth] = useState(() => monthOf(getToday()))
   const [editor, setEditor] = useState<{ draft: CalendarEvent; isNew: boolean } | null>(null)
+  const [modesOpen, setModesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
 
   const grid = useRef<GridHandle>(null)
 
-  const colors = paletteColors(data)
-  const accent = colors[data.activeSlot]!
+  // The mode of a view can be gone, deleted here or in another window: fall back to Me.
+  const modeById = (id: string) =>
+    data.modes.find((m) => m.id === id) ?? data.modes.find((m) => m.id === ME)!
+  /** The mode on screen, or null for All. */
+  const current = view.current === ALL ? null : modeById(view.current)
+  /** Where new events go, and whose palette the footer shows. */
+  const home = current ?? modeById(view.last)
+  const colors = paletteColors(home)
+  const accent = colors[home.activeSlot]!
+
+  // An event being edited stays in sight even after picking another mode for it.
+  const shownMode = current?.id
+  const editedId = editor?.draft.id
+  const inView = useCallback(
+    (e: CalendarEvent) => !shownMode || e.mode === shownMode || e.id === editedId,
+    [shownMode, editedId],
+  )
 
   useEffect(() => {
-    if (!save(data)) setNotice({ text: 'Couldn’t save in this browser. Export a copy to keep it.' })
+    const problem = save(data)
+    if (problem) setNotice({ text: problem })
   }, [data])
 
-  // Follow changes made in another tab, so neither overwrites the other.
-  useEffect(() => {
-    const sync = (e: StorageEvent) => {
-      if (e.key !== STORAGE_KEY) return
-      setData(load())
-      setNotice(null)
-    }
-    window.addEventListener('storage', sync)
-    return () => window.removeEventListener('storage', sync)
-  }, [])
+  useEffect(() => saveView(view), [view])
+
+  useEffect(
+    () =>
+      watch((data) => {
+        setData(data)
+        setNotice(null)
+      }),
+    [],
+  )
 
   // Keep the today marker right when the page stays open overnight.
   useEffect(() => {
@@ -64,24 +87,65 @@ export function App() {
   }, [notice])
 
   /** Any later change drops a pending Undo, which would otherwise revert it too. */
-  function update(patch: Partial<CalendarData>) {
+  function update(patch: Partial<CalendarData>, notice: Notice | null = null) {
     setData({ ...data, ...patch })
+    setNotice(notice)
+  }
+
+  const undo = () => {
+    setData(data)
     setNotice(null)
   }
 
-  const putEvent = (event: CalendarEvent) =>
-    update({
-      events: data.events.some((e) => e.id === event.id)
-        ? data.events.map((e) => (e.id === event.id ? event : e))
-        : insertEvent(data.events, event),
-    })
+  const updateMode = (patch: Partial<Mode>) =>
+    update({ modes: data.modes.map((m) => (m === home ? { ...m, ...patch } : m)) })
+
+  function selectMode(id: string) {
+    setView({ current: id, last: id === ALL ? home.id : id })
+    setModesOpen(false)
+  }
+
+  function saveMode(mode: Mode) {
+    if (data.modes.some((m) => m.id === mode.id)) {
+      update({ modes: data.modes.map((m) => (m.id === mode.id ? mode : m)) })
+    } else {
+      update({ modes: [...data.modes, mode] })
+      selectMode(mode.id)
+    }
+  }
+
+  function deleteMode(mode: Mode, moveTo: string | null) {
+    const before: View = view
+    update(
+      {
+        modes: data.modes.filter((m) => m.id !== mode.id),
+        events: moveTo
+          ? data.events.map((e) =>
+              e.mode === mode.id ? moveToMode(e, mode, modeById(moveTo)) : e,
+            )
+          : data.events.filter((e) => e.mode !== mode.id),
+      },
+      {
+        text: `${mode.name} deleted`,
+        undo: () => {
+          undo()
+          setView(before)
+        },
+      },
+    )
+    // Follow the events to where they went, unless something else is on screen.
+    const next = moveTo ?? ME
+    if (home.id === mode.id) setView({ current: current ? next : ALL, last: next })
+    setModesOpen(false)
+  }
 
   const draftFor = (start: Day, end: Day): CalendarEvent => ({
     id: newId(),
+    mode: home.id,
     title: '',
     start,
     end,
-    color: data.activeSlot,
+    color: home.activeSlot,
   })
 
   function addEvent() {
@@ -95,31 +159,49 @@ export function App() {
     const { note, ...draft } = editor.draft
     const event: CalendarEvent = { ...draft, title: draft.title.trim() }
     if (note?.trim()) event.note = note.trim()
-    putEvent(event)
+    const events = editor.isNew
+      ? insertEvent(data.events, event, inView)
+      : data.events.map((e) => (e.id === event.id ? event : e))
     setEditor(null)
-    grid.current!.reveal(event.start, event.end, true)
+    if (!current || event.mode === current.id) {
+      update({ events })
+      grid.current!.reveal(event.start, event.end, true)
+    } else {
+      // It just left the screen, so say where it went.
+      const text = `${editor.isNew ? 'Added' : 'Moved'} to ${modeById(event.mode).name}`
+      update({ events }, { text, undo })
+    }
   }
 
   function deleteEvent() {
     if (!editor) return
-    update({ events: data.events.filter((e) => e.id !== editor.draft.id) })
-    setNotice({ text: 'Event deleted', undo: data })
+    update(
+      { events: data.events.filter((e) => e.id !== editor.draft.id) },
+      { text: 'Event deleted', undo },
+    )
     setEditor(null)
   }
 
   async function importFile(file: File) {
     setSettingsOpen(false)
     try {
-      const { data: incoming, skipped } = deserialize(await file.text())
-      // Merge by id: nothing already in the calendar is lost, and the file's order is kept.
-      const ids = new Set(incoming.events.map((e) => e.id))
-      const others = data.events.filter((e) => !ids.has(e.id))
-      setData({ ...incoming, events: [...others, ...incoming.events] })
-      const count = incoming.events.length
-      setNotice({
-        text: `${count} ${count === 1 ? 'event' : 'events'} imported${skipped ? `, ${skipped} unreadable` : ''}`,
-        undo: data,
+      const parsed = deserialize(await file.text())
+      const merged = mergeFile(data, parsed, home)
+      const ids = new Set(parsed.data.events.map((e) => e.id))
+      const count = ids.size
+      const skipped = parsed.skipped ? `, ${parsed.skipped} unreadable` : ''
+      const before: View = view
+      update(merged, {
+        text: `${count} ${count === 1 ? 'event' : 'events'} imported${skipped}`,
+        undo: () => {
+          undo()
+          setView(before)
+        },
       })
+      // Show everything that came in, even if it belongs to other modes.
+      if (current && merged.events.some((e) => ids.has(e.id) && e.mode !== current.id)) {
+        setView({ current: ALL, last: home.id })
+      }
     } catch {
       setNotice({ text: 'That file isn’t a calendar export' })
     }
@@ -139,13 +221,24 @@ export function App() {
   const events = !editor
     ? data.events
     : editor.isNew
-      ? insertEvent(data.events, editor.draft)
+      ? insertEvent(data.events, editor.draft, inView)
       : data.events.map((e) => (e.id === editor.draft.id ? editor.draft : e))
 
   return (
     <main className="calendar">
       <header>
         <h1 aria-live="polite">{monthLabel(month)}</h1>
+        <button
+          type="button"
+          className="text-button mode-button"
+          aria-label={`Mode: ${current?.name ?? 'All'}`}
+          aria-haspopup="dialog"
+          onClick={() => setModesOpen(true)}
+        >
+          <i className="dot" style={{ background: current?.color }} />
+          <span>{current?.name ?? 'All'}</span>
+          <Chevron />
+        </button>
         <nav aria-label="Month">
           <button type="button" className="icon-button" aria-label="Previous month" onClick={() => grid.current!.step(-1)}>
             <svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5" /></svg>
@@ -172,7 +265,8 @@ export function App() {
         month={month}
         today={today}
         events={events}
-        colors={colors}
+        inView={inView}
+        colorOf={(e) => resolveColor(e.color, paletteColors(modeById(e.mode)))}
         draftFor={draftFor}
         onMonth={setMonth}
         onCreate={(draft) => setEditor({ draft, isNew: true })}
@@ -190,21 +284,28 @@ export function App() {
               style={{ background: color }}
               title="Color for new events"
               aria-label={`Color ${slot + 1}, ${color}`}
-              aria-pressed={data.activeSlot === slot}
-              onClick={() => update({ activeSlot: slot })}
+              aria-pressed={home.activeSlot === slot}
+              onClick={() => updateMode({ activeSlot: slot })}
             />
           ))}
         </div>
         <div className="notice" role="status">
           {notice?.text}
           {notice?.undo && (
-            <button type="button" className="text-button strong" onClick={() => update(notice.undo!)}>
+            <button type="button" className="text-button strong" onClick={notice.undo}>
               Undo
             </button>
           )}
         </div>
         <button type="button" className="text-button palette-button" onClick={() => setSettingsOpen(true)}>
-          {data.palette} palette
+          {current ? (
+            `${home.palette} palette`
+          ) : (
+            // In All, this is the mode that new events go to.
+            <>
+              <span className="home-name">{home.name}</span> · {home.palette}
+            </>
+          )}
           <svg viewBox="0 0 16 16" aria-hidden>
             <path d="M2 5h6m4 0h2M2 11h2m4 0h6" />
             <circle cx="10" cy="5" r="2" />
@@ -218,18 +319,32 @@ export function App() {
           key={editor.draft.id}
           draft={editor.draft}
           isNew={editor.isNew}
-          colors={colors}
+          modes={data.modes}
+          colors={paletteColors(modeById(editor.draft.mode))}
           onDraft={(draft) => setEditor({ ...editor, draft })}
           onSave={saveEditor}
           onCancel={() => setEditor(null)}
           onDelete={deleteEvent}
         />
       )}
+      {modesOpen && (
+        <ModeMenu
+          modes={data.modes}
+          events={data.events}
+          current={current?.id ?? ALL}
+          template={home}
+          colors={colors}
+          onSelect={selectMode}
+          onSave={saveMode}
+          onDelete={deleteMode}
+          onClose={() => setModesOpen(false)}
+        />
+      )}
       {settingsOpen && (
         <Settings
-          data={data}
-          onPalette={(palette) => update({ palette })}
-          onCustomColors={(customColors) => update({ customColors })}
+          settings={home}
+          onPalette={(palette) => updateMode({ palette })}
+          onCustomColors={(customColors) => updateMode({ customColors })}
           onImport={importFile}
           onExport={exportFile}
           onClose={() => setSettingsOpen(false)}

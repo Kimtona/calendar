@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { NoteInput } from './NoteInput'
+import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { resolveColor, type CalendarEvent } from './data'
+import { moveToMode, resolveColor, type CalendarEvent, type Mode } from './data'
 import { formatDay, parseDay } from './dates'
 
 interface Props {
   draft: CalendarEvent
   isNew: boolean
+  modes: Mode[]
   colors: readonly string[]
   onDraft: (draft: CalendarEvent) => void
   onSave: () => void
@@ -15,7 +17,7 @@ interface Props {
   onDelete: () => void
 }
 
-export function EventEditor({ draft, isNew, colors, onDraft, onSave, onCancel, onDelete }: Props) {
+export function EventEditor({ draft, isNew, modes, colors, onDraft, onSave, onCancel, onDelete }: Props) {
   // Raw text, because date inputs report half-typed values such as year 0002.
   const [start, setStart] = useState(formatDay(draft.start))
   const [end, setEnd] = useState(formatDay(draft.end))
@@ -32,6 +34,11 @@ export function EventEditor({ draft, isNew, colors, onDraft, onSave, onCancel, o
   function settleDates() {
     setStart(formatDay(draft.start))
     setEnd(formatDay(draft.end))
+  }
+
+  function changeMode(id: string) {
+    const find = (id: string) => modes.find((m) => m.id === id)!
+    onDraft(moveToMode(draft, find(draft.mode), find(id)))
   }
 
   const isBlank = !draft.title.trim() && !draft.note?.trim()
@@ -88,6 +95,17 @@ export function EventEditor({ draft, isNew, colors, onDraft, onSave, onCancel, o
               onBlur={settleDates}
             />
           </label>
+          {modes.length > 1 && (
+            <label className="row">
+              <span>Mode</span>
+              <Pick
+                label="Mode"
+                value={draft.mode}
+                options={modes.map((m) => ({ value: m.id, label: m.name, color: m.color }))}
+                onChange={changeMode}
+              />
+            </label>
+          )}
           <div className="row">
             <div className="swatches" role="group" aria-label="Color">
               {colors.map((color, slot) => (

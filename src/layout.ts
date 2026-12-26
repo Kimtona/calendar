@@ -72,9 +72,16 @@ export function place(
   return [...before, event, ...after]
 }
 
-/** Adds an event in the first free lane of its first week, without moving the others there. */
-export function insertEvent(events: CalendarEvent[], event: CalendarEvent): CalendarEvent[] {
-  const neighbours = layoutWeek(events, weekOf(event.start)).filter((s) => overlap(s.event, event))
+/**
+ * Adds an event in the first free lane of its first week, without moving the others there.
+ * Lanes are counted among the events on screen, given by `inView`.
+ */
+export function insertEvent(
+  events: CalendarEvent[],
+  event: CalendarEvent,
+  inView: (event: CalendarEvent) => boolean = () => true,
+): CalendarEvent[] {
+  const neighbours = layoutWeek(events.filter(inView), weekOf(event.start)).filter((s) => overlap(s.event, event))
   const taken = new Set(neighbours.map((s) => s.lane))
   let lane = 0
   while (taken.has(lane)) lane++
@@ -91,4 +98,4 @@ export function insertEvent(events: CalendarEvent[], event: CalendarEvent): Cale
 export const defaultOrder = (events: CalendarEvent[]) =>
   events
     .toSorted((a, b) => a.start - b.start || b.end - a.end)
-    .reduce<CalendarEvent[]>(insertEvent, [])
+    .reduce<CalendarEvent[]>((ordered, event) => insertEvent(ordered, event), [])

@@ -23,6 +23,7 @@
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -139,6 +140,128 @@ footer {
 .palette-button {
   margin-right: -10px;
   white-space: nowrap;
+}
+
+/* Modes */
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+/* All has no colour of its own. */
+.dot:not([style*='background']) {
+  border: 1.5px solid #c4c4c8;
+}
+
+.chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.mode-button {
+  margin-right: 10px;
+  max-width: 200px;
+}
+
+.mode-button > span,
+.mode-name > span,
+.pick-text,
+.home-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-name {
+  max-width: 14ch;
+  margin-right: -4px;
+}
+
+.mode-list {
+  max-height: 324px;
+  overflow: hidden auto;
+  padding: 8px;
+}
+
+.mode-row {
+  position: relative;
+}
+
+.mode-row .palette-option {
+  padding-right: 44px;
+}
+
+.mode-row .icon-button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  color: var(--muted);
+}
+
+.mode-row .icon-button path {
+  stroke-width: 2.25;
+}
+
+@media (hover: hover) {
+  .mode-row:not(:hover) .icon-button:not(:focus-visible) {
+    opacity: 0;
+  }
+
+  .mode-row .icon-button:hover {
+    background: none;
+    color: var(--text);
+  }
+}
+
+.mode-name,
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mode-name {
+  gap: 10px;
+}
+
+.pick {
+  position: relative;
+  max-width: 200px;
+  height: 100%;
+  color: var(--text);
+}
+
+.pick .chevron {
+  margin-left: -4px;
+  color: var(--muted);
+}
+
+.pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pick:has(:focus-visible) {
+  outline: 2px solid #8e8e93;
+  outline-offset: -6px;
+  border-radius: 12px;
+}
+
+h2 {
+  padding: 18px 18px 14px;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 /* Month */
@@ -560,8 +683,48 @@ footer {
     border-radius: 0;
   }
 
+  /* No room for one more thing in the row, so the mode goes under the title. */
+  header {
+    display: grid;
+    grid-template: 'title nav add' auto 'mode nav add' auto / minmax(0, 1fr) auto auto;
+    align-items: center;
+  }
+
   h1 {
+    grid-area: title;
     font-size: 19px;
+    line-height: 24px;
+    white-space: nowrap;
+  }
+
+  /* Tight enough for "September 2027" to stay on one line. */
+  nav {
+    grid-area: nav;
+    gap: 0;
+  }
+
+  nav .icon-button {
+    width: 30px;
+  }
+
+  nav .text-button {
+    padding: 0 6px;
+  }
+
+  .add-button {
+    grid-area: add;
+    padding: 0 12px;
+  }
+
+  .mode-button {
+    grid-area: mode;
+    justify-self: start;
+    max-width: 100%;
+    height: 28px;
+    margin: 0 0 0 -6px;
+    padding: 0 6px;
+    gap: 6px;
+    font-size: 14px;
   }
 
   nav {
@@ -598,6 +761,15 @@ footer {
     justify-content: space-between;
   }
 
+  /* Beside the swatches, whatever the length of the mode's name. */
+  .palette-button {
+    max-width: calc(100% - 146px);
+  }
+
+  .palette-button svg {
+    flex: none;
+  }
+
   .notice {
     order: 1;
     flex-basis: 100%;
@@ -609,6 +781,7 @@ footer {
 
   /* iOS zooms the page when a focused field is smaller than 16px. */
   .popover input,
+  .popover select,
   .note-text {
     font-size: 16px;
   }

@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { buildAxis, weekIndexOf, weekStartAt, type Axis, type Metrics } from './axis'
 import { inkFor } from './colors'
-import { resolveColor, type CalendarEvent } from './data'
+import type { CalendarEvent } from './data'
 import {
   dayOfMonth,
   firstOfMonth,
@@ -53,7 +53,9 @@ interface Props {
   month: Month
   today: Day
   events: CalendarEvent[]
-  colors: readonly string[]
+  /** Changes apply to all events; only those in view are drawn. */
+  inView: (event: CalendarEvent) => boolean
+  colorOf: (event: CalendarEvent) => string
   /** Builds the event shown while a new range is being dragged. */
   draftFor: (start: Day, end: Day) => CalendarEvent
   onMonth: (month: Month) => void
@@ -70,13 +72,16 @@ const replace =
     events.map((e) => (e.id === event.id ? { ...e, start: event.start, end: event.end } : e))
 
 export function CalendarGrid(props: Props) {
-  const { ref, month, today, events, colors } = props
+  const { ref, month, today, events, inView } = props
   const scroller = useRef<HTMLDivElement>(null)
   const [metrics, setMetrics] = useState<Metrics | null>(null)
   const [range, setRange] = useState({ first: 0, last: -1 })
   const [drag, setDrag] = useState<Drag | null>(null)
 
-  const shown = useMemo(() => (drag ? drag.change(events) : events), [drag, events])
+  const shown = useMemo(
+    () => (drag ? drag.change(events) : events).filter(inView),
+    [drag, events, inView],
+  )
   const axis = useMemo(() => metrics && buildAxis(shown, metrics), [shown, metrics])
 
   // Gestures outlive renders, so they read the current values from here.
@@ -89,6 +94,11 @@ export function CalendarGrid(props: Props) {
 
   /** The week at the top edge, kept in place when heights above it change. */
   const anchor = useRef<{ index: number; offset: number } | null>(null)
+  /**
+   * Where we last scrolled to restore the anchor. Until the user scrolls on, the anchor
+   * is left alone, so switching modes back and forth ends exactly where it began.
+   */
+  const restored = useRef<number | null>(null)
   /** Where a button is taking us; it also names the month until the user scrolls. */
   const target = useRef<{ month: Month; top: number } | null>(null)
   const lastScroll = useRef(0)
@@ -96,8 +106,11 @@ export function CalendarGrid(props: Props) {
   function sync(axis: Axis) {
     const top = scroller.current!.scrollTop
     const { viewport } = axis.metrics
-    const index = axis.indexAt(top)
-    anchor.current = { index, offset: top - axis.topOf(index) }
+    if (restored.current === null || Math.abs(top - restored.current) >= 2) {
+      const index = axis.indexAt(top)
+      anchor.current = { index, offset: top - axis.topOf(index) }
+      restored.current = null
+    }
 
     const first = axis.indexAt(top - viewport)
     const last = axis.indexAt(top + viewport * 2)
@@ -185,10 +198,12 @@ export function CalendarGrid(props: Props) {
       showMonth(axis, monthOf(today), false, today)
       return
     }
-    const top = axis.topOf(anchor.current.index) + anchor.current.offset
+    const { index, offset } = anchor.current
+    const top = axis.topOf(index) + Math.min(offset, axis.heightOf(index) - 1)
     if (Math.abs(top - el.scrollTop) >= 1) {
       if (target.current) target.current.top += top - el.scrollTop
       el.scrollTop = top
+      restored.current = el.scrollTop
     }
     sync(axis)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when positions change
@@ -297,7 +312,7 @@ export function CalendarGrid(props: Props) {
       lastKey = key
       if (grip === 'create') {
         created = { ...event, start: Math.min(origin, day), end: Math.max(origin, day) }
-        show('create', (events) => insertEvent(events, created))
+        show('create', (events) => insertEvent(events, created, live.current.props.inView))
       } else if (grip === 'bar') {
         const by = day - origin
         show('move', by ? replace({ ...event, start: event.start + by, end: event.end + by }) : unchanged)
@@ -389,7 +404,7 @@ export function CalendarGrid(props: Props) {
   // ---- Rendering ----
 
   function renderBar({ event, column, span, lane, startsHere, endsHere }: Segment) {
-    const color = resolveColor(event.color, colors)
+    const color = props.colorOf(event)
     const title = event.title || 'Untitled'
     const dates =
       event.start === event.end
