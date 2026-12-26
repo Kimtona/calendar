@@ -6,6 +6,8 @@ import type { PaletteSettings } from './data'
 
 interface Props {
   settings: PaletteSettings
+  /** The palette of a mode that someone else shares is theirs to choose. */
+  fixed: boolean
   onPalette: (palette: PaletteName) => void
   onCustomColors: (colors: string[]) => void
   onImport: (file: File) => void
@@ -13,7 +15,7 @@ interface Props {
   onClose: () => void
 }
 
-export function Settings({ settings, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
+export function Settings({ settings, fixed, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
   const file = useRef<HTMLInputElement>(null)
 
   return (
@@ -26,6 +28,7 @@ export function Settings({ settings, onPalette, onCustomColors, onImport, onExpo
               type="button"
               className="palette-option"
               aria-pressed={settings.palette === name}
+              disabled={fixed}
               onClick={() => onPalette(name)}
             >
               <span>{name}</span>
@@ -37,7 +40,7 @@ export function Settings({ settings, onPalette, onCustomColors, onImport, onExpo
             </button>
           ))}
         </div>
-        {settings.palette === 'Custom' && (
+        {settings.palette === 'Custom' && !fixed && (
           <div className="custom-colors">
             {settings.customColors.map((color, i) => (
               <label key={i}>

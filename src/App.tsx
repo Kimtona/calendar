@@ -1,42 +1,74 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarGrid, type GridHandle } from './CalendarGrid'
 import { EventEditor } from './EventEditor'
-import { ModeMenu } from './ModeMenu'
+import { JoinMenu } from './JoinMenu'
+import { ModeMenu, ShareIcon } from './ModeMenu'
 import { Chevron } from './Pick'
 import { Settings } from './Settings'
+import { ShareMenu } from './ShareMenu'
 import { inkFor } from './colors'
 import {
   ALL,
   ME,
+  canEdit,
   deserialize,
+  isMine,
+  mergeContent,
   mergeFile,
   moveToMode,
   newId,
   paletteColors,
   resolveColor,
+  revert,
+  sameContent,
   serialize,
+  settle,
   type CalendarData,
   type CalendarEvent,
   type Mode,
+  type Share,
 } from './data'
 import { firstOfMonth, formatDay, monthLabel, monthOf, today as getToday, type Day } from './dates'
 import { insertEvent } from './layout'
-import { load, loadView, save, saveView, watch, type View } from './storage'
+import { beginShare, changes, endShare, removeMode } from './merge'
+import {
+  canShare,
+  createCalendar,
+  deleteCalendar,
+  leaveCalendar,
+  tokenIn,
+  type Invitation,
+} from './server'
+import { load, loadIfChanged, loadView, save, saveView, watch } from './storage'
+import { startSync, type Status } from './sync'
 
 interface Notice {
   text: string
-  undo?: () => void
+  action?: { label: string; run: () => void }
 }
+
+type Change = (data: CalendarData) => CalendarData
+
+/** Takes a share link out of the address bar, so that it does not stay in the history. */
+function takeLink(): string | null {
+  const token = canShare ? tokenIn(location.hash) : null
+  if (token) history.replaceState(null, '', location.pathname + location.search)
+  return token
+}
+const openedLink = takeLink()
 
 export function App() {
   const [data, setData] = useState(load)
   const [view, setView] = useState(loadView)
   const [today, setToday] = useState(getToday)
   const [month, setMonth] = useState(() => monthOf(getToday()))
-  const [editor, setEditor] = useState<{ draft: CalendarEvent; isNew: boolean } | null>(null)
+  const [editor, setEditor] = useState<{ draft: CalendarEvent; original: CalendarEvent | null } | null>(null)
   const [modesOpen, setModesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [joining, setJoining] = useState(openedLink)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [statuses, setStatuses] = useState<Record<string, Status>>({})
 
   const grid = useRef<GridHandle>(null)
 
@@ -46,9 +78,11 @@ export function App() {
   /** The mode on screen, or null for All. */
   const current = view.current === ALL ? null : modeById(view.current)
   /** Where new events go, and whose palette the footer shows. */
-  const home = current ?? modeById(view.last)
+  const last = modeById(view.last)
+  const home = current ?? (canEdit(last) ? last : modeById(ME))
   const colors = paletteColors(home)
   const accent = colors[home.activeSlot]!
+  const status = current?.share && statuses[current.share.id]
 
   // An event being edited stays in sight even after picking another mode for it.
   const shownMode = current?.id
@@ -58,21 +92,62 @@ export function App() {
     [shownMode, editedId],
   )
 
-  useEffect(() => {
-    const problem = save(data)
+  /** The newest data. State is a render behind, and answers from the server can come at any time. */
+  const newest = useRef(data)
+
+  /**
+   * The only way data changes. It is saved at once; returns it as it was and as it is now,
+   * and what went wrong while saving.
+   */
+  const commit = useCallback((change: Change) => {
+    const from = loadIfChanged() ?? newest.current
+    const to = change(from)
+    newest.current = to
+    setData(to)
+    const problem = save(to)
     if (problem) setNotice({ text: problem })
-  }, [data])
+    return { from, to, problem }
+  }, [])
+
+  useEffect(() => void commit((data) => data), [commit])
 
   useEffect(() => saveView(view), [view])
 
   useEffect(
     () =>
       watch((data) => {
+        newest.current = data
         setData(data)
-        setNotice(null)
       }),
     [],
   )
+
+  // Does nothing, and contacts nobody, while no mode is shared.
+  const sync = useRef<ReturnType<typeof startSync>>(null)
+  useEffect(() => {
+    if (!canShare) return
+    const running = startSync({
+      get: () => newest.current,
+      change: commit,
+      onStatus: (id, status) =>
+        setStatuses(({ [id]: _, ...others }) => (status ? { ...others, [id]: status } : others)),
+      onLost: (events) => setNotice(lostNotice(events)),
+      onEnd: (text) => setNotice({ text }),
+    })
+    sync.current = running
+    return () => running.stop()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- lostNotice only uses commit
+  }, [commit])
+  useEffect(() => sync.current?.update(data), [data])
+
+  useEffect(() => {
+    const onHash = () => {
+      const token = takeLink()
+      if (token) openLink(token)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
 
   // Keep the today marker right when the page stays open overnight.
   useEffect(() => {
@@ -86,57 +161,149 @@ export function App() {
     return () => clearTimeout(timer)
   }, [notice])
 
-  /** Any later change drops a pending Undo, which would otherwise revert it too. */
-  function update(patch: Partial<CalendarData>, notice: Notice | null = null) {
-    setData({ ...data, ...patch })
-    setNotice(notice)
+  /** Any later change drops a pending Undo, which would otherwise be about something else. */
+  function update(change: Change, notice: Notice | null = null) {
+    const done = commit(change)
+    if (!done.problem) setNotice(notice)
+    return done
   }
 
-  const undo = () => {
-    setData(data)
-    setNotice(null)
+  /** Like `update`, with a way back that leaves alone what others changed meanwhile. */
+  function updateWithUndo(text: string, change: Change, alsoUndo?: () => void) {
+    const { from, to, problem } = commit(change)
+    if (problem) return
+    const run = () => {
+      commit((now) => revert(now, from, to))
+      alsoUndo?.()
+      setNotice(null)
+    }
+    setNotice({ text, action: { label: 'Undo', run } })
   }
 
-  const updateMode = (patch: Partial<Mode>) =>
-    update({ modes: data.modes.map((m) => (m === home ? { ...m, ...patch } : m)) })
+  /** Deleting wins over editing, but whoever was editing can bring the event back. */
+  function lostNotice(events: CalendarEvent[]): Notice {
+    const title = events.length === 1 ? `“${events[0]!.title || 'Untitled'}” was` : `${events.length} events were`
+    const run = () => {
+      commit((data) => {
+        const here = new Set(data.events.map((e) => e.id))
+        const back = events.filter((e) => !here.has(e.id) && data.modes.some((m) => m.id === e.mode))
+        return { ...data, events: back.reduce((all, e) => insertEvent(all, e), data.events) }
+      })
+      setNotice(null)
+    }
+    return { text: `${title} deleted by someone else`, action: { label: 'Restore', run } }
+  }
+
+  const patchMode = (id: string, patch: (mode: Mode) => Partial<Mode>): Change => (data) => ({
+    ...data,
+    modes: data.modes.map((m) => (m.id === id ? { ...m, ...patch(m) } : m)),
+  })
+  const updateMode = (patch: Partial<Mode>) => update(patchMode(home.id, () => patch))
 
   function selectMode(id: string) {
-    setView({ current: id, last: id === ALL ? home.id : id })
+    // New events made in All need a mode that takes them.
+    setView({ current: id, last: id === ALL || !canEdit(modeById(id)) ? home.id : id })
     setModesOpen(false)
   }
 
-  function saveMode(mode: Mode) {
-    if (data.modes.some((m) => m.id === mode.id)) {
-      update({ modes: data.modes.map((m) => (m.id === mode.id ? mode : m)) })
+  function saveMode({ id, name, color, ...rest }: Mode) {
+    if (data.modes.some((m) => m.id === id)) {
+      update(patchMode(id, (m) => (isMine(m) ? { name, color } : { color })))
     } else {
-      update({ modes: [...data.modes, mode] })
-      selectMode(mode.id)
+      update((data) => ({ ...data, modes: [...data.modes, { id, name, color, ...rest }] }))
+      setView({ current: id, last: id })
+      setModesOpen(false)
     }
   }
 
-  function deleteMode(mode: Mode, moveTo: string | null) {
-    const before: View = view
-    update(
-      {
-        modes: data.modes.filter((m) => m.id !== mode.id),
-        events: moveTo
-          ? data.events.map((e) =>
-              e.mode === mode.id ? moveToMode(e, mode, modeById(moveTo)) : e,
-            )
-          : data.events.filter((e) => e.mode !== mode.id),
+  async function deleteMode(mode: Mode, moveTo: string | null) {
+    setModesOpen(false)
+    if (mode.share) {
+      try {
+        await stopSharing(mode)
+      } catch {
+        setNotice({ text: `${mode.name} is shared, so deleting it needs a connection` })
+        return
+      }
+    }
+    updateWithUndo(
+      `${mode.name} deleted`,
+      (data) => {
+        const from = data.modes.find((m) => m.id === mode.id)
+        const to = data.modes.find((m) => m.id === moveTo)
+        const { modes, events } = removeMode(data, mode.id)
+        if (!from || !to) return { modes, events }
+        const move = (e: CalendarEvent) => settle(moveToMode(e, from, to), from, to)
+        return { modes, events: data.events.map((e) => (e.mode === mode.id ? move(e) : e)) }
       },
-      {
-        text: `${mode.name} deleted`,
-        undo: () => {
-          undo()
-          setView(before)
-        },
-      },
+      () => setView(view),
     )
     // Follow the events to where they went, unless something else is on screen.
     const next = moveTo ?? ME
     if (home.id === mode.id) setView({ current: current ? next : ALL, last: next })
+  }
+
+  // ---- Sharing ----
+
+  async function startSharing(mode: Mode) {
+    const { id: calendar, token } = await createCalendar(mode.name, mode)
+    update((data) => {
+      const now = data.modes.find((m) => m.id === mode.id)
+      return now && !now.share ? beginShare(data, now, calendar, token) : data
+    })
+    return { calendar, token }
+  }
+
+  /** The mode stays, as a personal one. */
+  async function stopSharing(mode: Mode) {
+    await deleteCalendar(mode.share!.id)
+    commit((data) => {
+      const now = data.modes.find((m) => m.share?.id === mode.share!.id)
+      return now ? endShare(data, now) : data
+    })
+  }
+
+  function leave(mode: Mode) {
     setModesOpen(false)
+    setShareOpen(false)
+    // If this does not get through, the calendar is gone from this device all the same.
+    leaveCalendar(mode.share!.id).catch(() => {})
+    updateWithUndo(
+      `${mode.name} removed`,
+      (data) => removeMode(data, mode.id),
+      () => setView(view), // the link it was joined with lets us in again
+    )
+  }
+
+  function openLink(token: string) {
+    setModesOpen(false)
+    setShareOpen(false)
+    setSettingsOpen(false)
+    setEditor(null)
+    setJoining(token)
+  }
+
+  function joined({ calendar, name, role }: Invitation) {
+    const token = joining!
+    setJoining(null)
+    const palette = { palette: 'Lavender' as const, customColors: [...paletteColors(home)] }
+    const id = newId()
+    const { to } = update((data) => {
+      const known = data.modes.find((m) => m.share?.id === calendar)
+      if (known) {
+        // A second link to the same calendar: keep the one that allows more.
+        const better = role === 'owner' || (role === 'editor' && known.share!.role === 'viewer')
+        if (!better) return data
+        return patchMode(known.id, (m) => ({ share: { ...m.share!, token, role, saved: true } }))(data)
+      }
+      const used = new Set(data.modes.map((m) => m.color))
+      const color = colors.find((c) => !used.has(c)) ?? colors[data.modes.length % colors.length]!
+      const base = { rev: 0, name, ...palette, events: [] }
+      const share: Share = { id: calendar, role, token, base, saved: true }
+      return { ...data, modes: [...data.modes, { id, name, color, ...palette, activeSlot: 0, share }] }
+    })
+    const mode = to.modes.find((m) => m.share?.id === calendar)!
+    setView({ current: mode.id, last: canEdit(mode) ? mode.id : home.id })
   }
 
   const draftFor = (start: Day, end: Day): CalendarEvent => ({
@@ -151,64 +318,75 @@ export function App() {
   function addEvent() {
     const day = monthOf(today) === month ? today : firstOfMonth(month)
     grid.current!.reveal(day, day)
-    setEditor({ draft: draftFor(day, day), isNew: true })
+    setEditor({ draft: draftFor(day, day), original: null })
   }
 
   function saveEditor() {
     if (!editor) return
+    const { original } = editor
     const { note, ...draft } = editor.draft
-    const event: CalendarEvent = { ...draft, title: draft.title.trim() }
+    // The mode can be gone by now, and an event must never be left without one.
+    const mode = modeById(draft.mode)
+    const event: CalendarEvent = { ...draft, mode: mode.id, title: draft.title.trim() }
     if (note?.trim()) event.note = note.trim()
-    const events = editor.isNew
-      ? insertEvent(data.events, event, inView)
-      : data.events.map((e) => (e.id === event.id ? event : e))
     setEditor(null)
-    if (!current || event.mode === current.id) {
-      update({ events })
+
+    if (original && !newest.current.events.some((e) => e.id === event.id)) {
+      if (!sameContent(event, original)) setNotice(lostNotice([event]))
+      return
+    }
+    const change: Change = (data) => ({
+      ...data,
+      events: original
+        ? data.events.map((e) => {
+            if (e.id !== event.id) return e
+            // Only what was changed in the editor: the rest may have been changed by others.
+            return settle({ ...mergeContent(event, original, e), mode: mode.id }, modeById(e.mode), mode)
+          })
+        : insertEvent(data.events, event, inView),
+    })
+    if (!current || mode === current) {
+      update(change)
       grid.current!.reveal(event.start, event.end, true)
     } else {
       // It just left the screen, so say where it went.
-      const text = `${editor.isNew ? 'Added' : 'Moved'} to ${modeById(event.mode).name}`
-      update({ events }, { text, undo })
+      updateWithUndo(`${original ? 'Moved' : 'Added'} to ${mode.name}`, change)
     }
   }
 
   function deleteEvent() {
     if (!editor) return
-    update(
-      { events: data.events.filter((e) => e.id !== editor.draft.id) },
-      { text: 'Event deleted', undo },
-    )
+    const { id } = editor.draft
+    updateWithUndo('Event deleted', (data) => ({ ...data, events: data.events.filter((e) => e.id !== id) }))
     setEditor(null)
   }
 
   async function importFile(file: File) {
     setSettingsOpen(false)
     try {
-      const parsed = deserialize(await file.text())
-      const merged = mergeFile(data, parsed, home)
-      const ids = new Set(parsed.data.events.map((e) => e.id))
-      const count = ids.size
+      const parsed = deserialize(await file.text(), 'file')
+      const count = new Set(parsed.data.events.map((e) => e.id)).size
       const skipped = parsed.skipped ? `, ${parsed.skipped} unreadable` : ''
-      const before: View = view
-      update(merged, {
-        text: `${count} ${count === 1 ? 'event' : 'events'} imported${skipped}`,
-        undo: () => {
-          undo()
-          setView(before)
+      updateWithUndo(
+        `${count} ${count === 1 ? 'event' : 'events'} imported${skipped}`,
+        (data) => {
+          const merged = mergeFile(data, parsed, home)
+          const before = new Set(data.events)
+          // Show everything that came in, even if it belongs to other modes.
+          if (current && merged.events.some((e) => !before.has(e) && e.mode !== current.id)) {
+            setView({ current: ALL, last: home.id })
+          }
+          return merged
         },
-      })
-      // Show everything that came in, even if it belongs to other modes.
-      if (current && merged.events.some((e) => ids.has(e.id) && e.mode !== current.id)) {
-        setView({ current: ALL, last: home.id })
-      }
+        () => setView(view),
+      )
     } catch {
       setNotice({ text: 'That file isn’t a calendar export' })
     }
   }
 
   function exportFile() {
-    const url = URL.createObjectURL(new Blob([serialize(data)], { type: 'application/json' }))
+    const url = URL.createObjectURL(new Blob([serialize(data, 'file')], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
     link.download = `calendar-${formatDay(getToday())}.json`
@@ -220,7 +398,7 @@ export function App() {
   // While editing, the grid shows the draft in place of the saved event.
   const events = !editor
     ? data.events
-    : editor.isNew
+    : !editor.original
       ? insertEvent(data.events, editor.draft, inView)
       : data.events.map((e) => (e.id === editor.draft.id ? editor.draft : e))
 
@@ -250,14 +428,34 @@ export function App() {
             <svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" /></svg>
           </button>
         </nav>
-        <button
-          type="button"
-          className="add-button"
-          style={{ background: accent, color: inkFor(accent) }}
-          onClick={addEvent}
-        >
-          + Event
-        </button>
+        {canShare && (
+          <button
+            type="button"
+            className="icon-button share-button"
+            aria-label="Share"
+            aria-haspopup="dialog"
+            title={current ? undefined : 'Choose one mode to share it'}
+            disabled={!current}
+            data-shared={!!current?.share || undefined}
+            data-behind={(status && status.state !== 'ok') || undefined}
+            onClick={() => setShareOpen(true)}
+          >
+            <ShareIcon />
+          </button>
+        )}
+        {current && !canEdit(current) ? (
+          <span className="view-only">View only</span>
+        ) : (
+          <button
+            type="button"
+            className="add-button"
+            aria-label="+ Event"
+            style={{ background: accent, color: inkFor(accent) }}
+            onClick={addEvent}
+          >
+            +<span> Event</span>
+          </button>
+        )}
       </header>
 
       <CalendarGrid
@@ -267,15 +465,16 @@ export function App() {
         events={events}
         inView={inView}
         colorOf={(e) => resolveColor(e.color, paletteColors(modeById(e.mode)))}
+        canEdit={(event) => canEdit(event ? modeById(event.mode) : home)}
         draftFor={draftFor}
         onMonth={setMonth}
-        onCreate={(draft) => setEditor({ draft, isNew: true })}
-        onChange={(change) => update({ events: change(data.events) })}
-        onOpen={(event) => setEditor({ draft: event, isNew: false })}
+        onCreate={(draft) => setEditor({ draft, original: null })}
+        onChange={(change) => update((data) => ({ ...data, events: change(data.events) }))}
+        onOpen={(event) => setEditor({ draft: event, original: event })}
       />
 
       <footer>
-        <div className="swatches" role="group" aria-label="Color for new events">
+        <div className="swatches" role="group" aria-label="Color for new events" hidden={!canEdit(home)}>
           {colors.map((color, slot) => (
             <button
               key={slot}
@@ -291,9 +490,9 @@ export function App() {
         </div>
         <div className="notice" role="status">
           {notice?.text}
-          {notice?.undo && (
-            <button type="button" className="text-button strong" onClick={notice.undo}>
-              Undo
+          {notice?.action && (
+            <button type="button" className="text-button strong" onClick={notice.action.run}>
+              {notice.action.label}
             </button>
           )}
         </div>
@@ -318,7 +517,9 @@ export function App() {
         <EventEditor
           key={editor.draft.id}
           draft={editor.draft}
-          isNew={editor.isNew}
+          isNew={!editor.original}
+          readOnly={!!editor.original && !canEdit(modeById(editor.original.mode))}
+          savedIn={editor.original?.mode ?? current?.id ?? null}
           modes={data.modes}
           colors={paletteColors(modeById(editor.draft.mode))}
           onDraft={(draft) => setEditor({ ...editor, draft })}
@@ -337,12 +538,42 @@ export function App() {
           onSelect={selectMode}
           onSave={saveMode}
           onDelete={deleteMode}
+          onLeave={leave}
+          onLink={openLink}
           onClose={() => setModesOpen(false)}
+        />
+      )}
+      {shareOpen && current && (
+        <ShareMenu
+          mode={current}
+          status={status}
+          unsent={current.share ? changes(data, current).length : 0}
+          onStart={() => startSharing(current)}
+          onStop={async () => {
+            await stopSharing(current)
+            setShareOpen(false)
+            setNotice({ text: `${current.name} is no longer shared` })
+          }}
+          onLeave={() => leave(current)}
+          onRecovery={(patch) =>
+            commit(patchMode(current.id, (m) => (m.share ? { share: { ...m.share, ...patch } } : {})))
+          }
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+      {joining && (
+        <JoinMenu
+          key={joining}
+          token={joining}
+          roleIn={(calendar) => data.modes.find((m) => m.share?.id === calendar)?.share!.role}
+          onJoin={joined}
+          onClose={() => setJoining(null)}
         />
       )}
       {settingsOpen && (
         <Settings
           settings={home}
+          fixed={!isMine(home)}
           onPalette={(palette) => updateMode({ palette })}
           onCustomColors={(customColors) => updateMode({ customColors })}
           onImport={importFile}

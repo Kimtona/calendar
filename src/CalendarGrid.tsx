@@ -56,6 +56,8 @@ interface Props {
   /** Changes apply to all events; only those in view are drawn. */
   inView: (event: CalendarEvent) => boolean
   colorOf: (event: CalendarEvent) => string
+  /** Whether an event may be dragged; without one, whether new events can be made. */
+  canEdit: (event?: CalendarEvent) => boolean
   /** Builds the event shown while a new range is being dragged. */
   draftFor: (start: Day, end: Day) => CalendarEvent
   onMonth: (month: Month) => void
@@ -229,6 +231,8 @@ export function CalendarGrid(props: Props) {
   function beginDrag(e: PointerEvent, grip: Grip, source?: CalendarEvent) {
     if (e.button !== 0 || !e.isPrimary) return
     e.stopPropagation()
+    suppressClick.current = false
+    if (!props.canEdit(source)) return
     target.current = null
     const touch = e.pointerType === 'touch'
     // A tap that stops a moving calendar is not a request for a new event.
@@ -405,6 +409,7 @@ export function CalendarGrid(props: Props) {
 
   function renderBar({ event, column, span, lane, startsHere, endsHere }: Segment) {
     const color = props.colorOf(event)
+    const locked = !props.canEdit(event)
     const title = event.title || 'Untitled'
     const dates =
       event.start === event.end
@@ -424,17 +429,18 @@ export function CalendarGrid(props: Props) {
         data-event={event.id}
         data-start={startsHere || undefined}
         data-end={endsHere || undefined}
+        data-locked={locked || undefined}
         data-active={drag?.id === event.id || undefined}
         aria-label={`${title}, ${dates}`}
         style={style}
         onPointerDown={(e) => beginDrag(e, 'bar', event)}
         onClick={() => suppressClick.current || props.onOpen(event)}
       >
-        {startsHere && (
+        {startsHere && !locked && (
           <i className="handle" data-side="start" onPointerDown={(e) => beginDrag(e, 'start', event)} />
         )}
         <span className="bar-title">{title}</span>
-        {endsHere && (
+        {endsHere && !locked && (
           <i className="handle" data-side="end" onPointerDown={(e) => beginDrag(e, 'end', event)} />
         )}
       </button>

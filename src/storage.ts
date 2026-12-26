@@ -1,4 +1,4 @@
-import { ALL, ME, deserialize, serialize, type CalendarData, type CalendarEvent } from './data'
+import { ALL, ME, SHARED_VERSION, deserialize, serialize, type CalendarData, type CalendarEvent } from './data'
 import { insertEvent } from './layout'
 
 const KEY = 'calendar.v3'
@@ -12,12 +12,12 @@ const TAKEN_KEY = 'calendar.v2'
 const VIEW_KEY = 'calendar.view'
 
 const VERSION_PATTERN = /^\{\s*"version": (\d+)/
-const isNewer = (text: string | null) => Number(VERSION_PATTERN.exec(text ?? '')?.[1] ?? 0) > 3
+const isNewer = (text: string | null) => Number(VERSION_PATTERN.exec(text ?? '')?.[1] ?? 0) > SHARED_VERSION
 
 /** Parses stored text. Text that cannot be read in full is set aside before it is replaced. */
 function read(key: string, text: string): CalendarData | null {
   try {
-    const { data, skipped } = deserialize(text)
+    const { data, skipped } = deserialize(text, 'storage')
     if (skipped) localStorage.setItem(`${key}.backup`, text)
     return data
   } catch {
@@ -44,7 +44,20 @@ function takeOver(data: CalendarData, old: CalendarData, taken: CalendarData): C
   return { ...data, events }
 }
 
-const empty = () => deserialize('{"modes":[],"events":[]}').data
+const empty = () => deserialize('{"modes":[],"events":[]}', 'storage').data
+
+/** The stored text this window knows of. */
+let known: string | null = null
+
+/** The data, if another window has changed it since this one last looked. */
+export function loadIfChanged(): CalendarData | null {
+  try {
+    const text = localStorage.getItem(KEY)
+    return text === null || text === known || isNewer(text) ? null : load()
+  } catch {
+    return null
+  }
+}
 
 export function load(): CalendarData {
   try {
@@ -52,6 +65,7 @@ export function load(): CalendarData {
     const oldText = localStorage.getItem(OLD_KEY)
     const takenText = localStorage.getItem(TAKEN_KEY)
     let data = text ? read(KEY, text) : null
+    known = text
     if (oldText && (!data || oldText !== takenText)) {
       const old = read(OLD_KEY, oldText)
       if (old) {
@@ -72,8 +86,9 @@ export function save(data: CalendarData): string | null {
   try {
     const stored = localStorage.getItem(KEY)
     if (isNewer(stored)) return 'This window is out of date. Reload it to keep editing.'
-    const text = serialize(data)
+    const text = serialize(data, 'storage')
     if (stored !== text) localStorage.setItem(KEY, text)
+    known = text
     return null
   } catch {
     return 'Couldn’t save in this browser. Export a copy to keep it.'

@@ -2,6 +2,7 @@ import { splitLinks } from './links'
 
 interface Props {
   value: string
+  readOnly: boolean
   onChange: (note: string) => void
   onSubmit: () => void
 }
@@ -10,13 +11,14 @@ interface Props {
  * A textarea with its text drawn by a layer on top. The layer gives the box its
  * height and turns addresses into links; everything else falls through to the textarea.
  */
-export function NoteInput({ value, onChange, onSubmit }: Props) {
+export function NoteInput({ value, readOnly, onChange, onSubmit }: Props) {
   return (
     <div className="note">
       <div className="note-text">
         <textarea
           aria-label="Note"
-          placeholder="Add a note..."
+          placeholder={readOnly ? 'No note' : 'Add a note...'}
+          readOnly={readOnly}
           rows={1}
           value={value}
           onChange={(e) => onChange(e.target.value)}

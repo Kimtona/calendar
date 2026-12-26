@@ -123,6 +123,122 @@ nav {
   font-weight: 500;
 }
 
+/* Sharing */
+
+nav:has(+ .share-button) {
+  margin-right: 0;
+}
+
+.share-button {
+  position: relative;
+  margin-right: 10px;
+  color: var(--muted);
+}
+
+.share-button:disabled {
+  color: #d3d3d6;
+  cursor: default;
+}
+
+.share-button:disabled:hover {
+  background: none;
+}
+
+.share-button[data-shared] {
+  color: var(--text);
+}
+
+/* Not in step with the server. */
+.share-button[data-behind]::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d9a441;
+}
+
+.share-icon {
+  flex: none;
+}
+
+.mode-name .share-icon {
+  width: 13px;
+  height: 13px;
+  margin-left: -3px;
+  color: #a1a1a6;
+}
+
+.view-only {
+  padding: 0 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.popover p {
+  padding: 0 18px 16px;
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.popover p.lined {
+  margin-top: -1px;
+  padding-top: 12px;
+}
+
+.popover p.hint {
+  margin-top: -6px;
+  padding: 0 0 12px;
+  font-size: 13px;
+}
+
+.popover p.error {
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  color: #b3434f;
+}
+
+.link-row {
+  gap: 4px;
+  color: var(--text);
+}
+
+.link-row > span {
+  flex: 1;
+}
+
+.link-row small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.link-row > :last-child {
+  margin-right: -10px;
+}
+
+.link-row .icon-button {
+  width: 32px;
+  color: var(--muted);
+}
+
+.link-row .icon-button path {
+  stroke-width: 2.25;
+}
+
+.text-button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+/* The one thing an owner should not forget. */
+[data-unsaved] {
+  color: var(--text);
+  font-weight: 500;
+}
+
 footer {
   gap: 16px;
   padding-top: 16px;
@@ -257,6 +373,7 @@ footer {
 }
 
 h2 {
+  outline: 0;
   padding: 18px 18px 14px;
   font-size: 18px;
   font-weight: 500;
@@ -408,6 +525,10 @@ h2 {
   border-radius: 7px;
 }
 
+.bar[data-locked] {
+  cursor: pointer;
+}
+
 .bar[data-active] {
   z-index: 1;
 }
@@ -461,6 +582,10 @@ h2 {
 .swatches {
   display: flex;
   gap: 10px;
+}
+
+.swatches[hidden] {
+  display: none;
 }
 
 .swatch {
@@ -613,6 +738,10 @@ h2 {
   border-radius: 6px;
 }
 
+.row input[type='date']:disabled::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
 .actions {
   display: flex;
   justify-content: space-between;
@@ -633,6 +762,10 @@ h2 {
   padding: 0 10px;
   border-radius: 10px;
   color: var(--muted);
+}
+
+.palette-option:disabled {
+  cursor: default;
 }
 
 .palette-option[aria-pressed='true'] {
@@ -716,6 +849,33 @@ h2 {
     padding: 0 12px;
   }
 
+  /* With one more button in the row, only the plus still fits. */
+  header:has(.share-button) {
+    grid-template: 'title nav share add' auto 'mode nav share add' auto / minmax(0, 1fr) auto auto auto;
+  }
+
+  .share-button {
+    grid-area: share;
+    width: 32px;
+    margin-right: 4px;
+  }
+
+  .share-button ~ .add-button {
+    width: 36px;
+    padding: 0;
+    font-size: 18px;
+  }
+
+  .share-button ~ .add-button span {
+    display: none;
+  }
+
+  .view-only {
+    grid-area: add;
+    padding: 0;
+    font-size: 12px;
+  }
+
   .mode-button {
     grid-area: mode;
     justify-self: start;
@@ -764,6 +924,7 @@ h2 {
   /* Beside the swatches, whatever the length of the mode's name. */
   .palette-button {
     max-width: calc(100% - 146px);
+    margin-left: auto;
   }
 
   .palette-button svg {

@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { ALL, ME, newId, type CalendarEvent, type Mode } from './data'
+import { ALL, ME, canEdit, isMine, newId, type CalendarEvent, type Mode } from './data'
+import { canShare, tokenIn } from './server'
 
 const NAME_LENGTH = 30
 
@@ -19,6 +20,9 @@ interface Props {
   onSave: (mode: Mode) => void
   /** Moves the mode's events to another mode, or deletes them when `moveTo` is null. */
   onDelete: (mode: Mode, moveTo: string | null) => void
+  onLeave: (mode: Mode) => void
+  /** A share link was entered in place of a name. */
+  onLink: (token: string) => void
   onClose: () => void
 }
 
@@ -27,30 +31,46 @@ type Page =
   | { name: 'edit'; draft: Mode; isNew: boolean }
   | { name: 'delete'; mode: Mode; moveTo: string }
 
+export const ShareIcon = () => (
+  <svg className="share-icon" viewBox="0 0 16 16" aria-hidden>
+    <circle cx="4" cy="8" r="1.75" />
+    <circle cx="11.75" cy="3.75" r="1.75" />
+    <circle cx="11.75" cy="12.25" r="1.75" />
+    <path d="m5.6 7.1 4.6-2.5M5.6 8.9l4.6 2.5" />
+  </svg>
+)
+
 export function ModeMenu(props: Props) {
-  const { modes, events, current, template, colors, onSelect, onSave, onDelete, onClose } = props
+  const { modes, events, current, template, colors, onSelect, onSave, onDelete, onLeave, onLink, onClose } = props
   const [page, setPage] = useState<Page>({ name: 'list' })
 
   function addMode() {
     const used = new Set(modes.map((m) => m.color))
     const color = colors.find((c) => !used.has(c)) ?? colors[modes.length % colors.length]!
-    const draft = { ...template, id: newId(), name: '', color, activeSlot: 0 }
+    const { palette, customColors } = template
+    const draft = { id: newId(), name: '', color, palette, customColors, activeSlot: 0 }
     setPage({ name: 'edit', draft, isNew: true })
   }
 
   function saveDraft() {
     if (page.name !== 'edit') return
-    const name = page.draft.name.trim() || modes.find((m) => m.id === page.draft.id)?.name
+    const token = page.isNew && canShare && tokenIn(page.draft.name)
+    if (token) return onLink(token)
+    // Links are longer than names, so the field itself has no limit while adding.
+    const typed = page.draft.name.trim()
+    const name = (page.isNew ? typed.slice(0, NAME_LENGTH) : typed) || modes.find((m) => m.id === page.draft.id)?.name
     if (name) onSave({ ...page.draft, name })
     onClose()
   }
 
   function askToDelete(mode: Mode) {
-    if (events.some((e) => e.mode === mode.id)) setPage({ name: 'delete', mode, moveTo: ME })
-    else onDelete(mode, null)
+    if (!mode.share && !events.some((e) => e.mode === mode.id)) return onDelete(mode, null)
+    // Events must not end up in front of other people just because nobody looked at the default.
+    const personal = modes.find((m) => m.id !== mode.id && !m.share)
+    setPage({ name: 'delete', mode, moveTo: personal?.id ?? ALL })
   }
 
-  function option(id: string, name: string, color?: string) {
+  function option(id: string, name: string, mode?: Mode) {
     return (
       <button
         type="button"
@@ -59,8 +79,9 @@ export function ModeMenu(props: Props) {
         onClick={() => onSelect(id)}
       >
         <span className="mode-name">
-          <i className="dot" style={{ background: color }} />
+          <i className="dot" style={{ background: mode?.color }} />
           <span>{name}</span>
+          {mode?.share && <ShareIcon />}
         </span>
       </button>
     )
@@ -81,10 +102,11 @@ export function ModeMenu(props: Props) {
           <input
             className="title-input"
             aria-label="Mode name"
-            placeholder="Mode name"
+            placeholder={isNew && canShare ? 'Name, or a share link' : 'Mode name'}
             autoFocus
             autoComplete="off"
-            maxLength={NAME_LENGTH}
+            maxLength={isNew && canShare ? undefined : NAME_LENGTH}
+            readOnly={!isMine(draft)}
             value={draft.name}
             onChange={(e) => setDraft({ name: e.target.value })}
           />
@@ -107,7 +129,11 @@ export function ModeMenu(props: Props) {
             </div>
           </div>
           <div className="actions">
-            {isNew || draft.id === ME ? (
+            {!isMine(draft) ? (
+              <button type="button" className="text-button" onClick={() => onLeave(draft)}>
+                Leave
+              </button>
+            ) : isNew || draft.id === ME ? (
               <button type="button" className="text-button" onClick={() => setPage({ name: 'list' })}>
                 Cancel
               </button>
@@ -127,10 +153,13 @@ export function ModeMenu(props: Props) {
     if (page.name === 'delete') {
       const { mode, moveTo } = page
       const count = events.filter((e) => e.mode === mode.id).length
-      const others = modes.filter((m) => m.id !== mode.id)
+      const others = modes.filter((m) => m.id !== mode.id && canEdit(m))
       return (
         <div>
-          <h2>Delete {mode.name}?</h2>
+          <h2>
+            Delete {mode.name}
+            {mode.share && ' for everyone'}?
+          </h2>
           <div className="rows">
             <label className="row">
               <span>{count === 1 ? '1 event' : `${count} events`}</span>
@@ -138,7 +167,7 @@ export function ModeMenu(props: Props) {
                 label="What happens to its events"
                 value={moveTo}
                 options={[
-                  ...others.map((m) => ({ value: m.id, label: `Move to ${m.name}`, color: m.color })),
+                  ...others.map((m) => ({ value: m.id, label: `Move to ${m.name}${m.share ? ' (shared)' : ''}`, color: m.color })),
                   // ALL is never a mode, so it can stand for "no mode" here.
                   { value: ALL, label: 'Delete them too' },
                 ]}
@@ -168,7 +197,7 @@ export function ModeMenu(props: Props) {
           {option(ALL, 'All')}
           {modes.map((mode) => (
             <div key={mode.id} className="mode-row">
-              {option(mode.id, mode.name, mode.color)}
+              {option(mode.id, mode.name, mode)}
               <button
                 type="button"
                 className="icon-button"
