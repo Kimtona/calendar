@@ -8,6 +8,8 @@ export type EventColor = number | string
 export interface CalendarEvent {
   id: string
   title: string
+  /** Absent when there is no note. */
+  note?: string
   start: Day
   end: Day // inclusive
   color: EventColor
@@ -64,6 +66,7 @@ function readEvent(raw: unknown): CalendarEvent | null {
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
     title: typeof raw.title === 'string' ? raw.title : '',
+    ...(typeof raw.note === 'string' && raw.note.trim() ? { note: raw.note } : {}),
     start,
     end,
     color: isSlot(raw.color) ? raw.color : (parseHex(raw.color) ?? 0),

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { HexInput } from './HexInput'
+import { NoteInput } from './NoteInput'
 import { Popover } from './Popover'
 import { resolveColor, type CalendarEvent } from './data'
 import { formatDay, parseDay } from './dates'
@@ -33,13 +34,15 @@ export function EventEditor({ draft, isNew, colors, onDraft, onSave, onCancel, o
     setEnd(formatDay(draft.end))
   }
 
+  const isBlank = !draft.title.trim() && !draft.note?.trim()
+
   return (
     <Popover
       label={isNew ? 'New event' : 'Edit event'}
       anchor={`[data-event="${CSS.escape(draft.id)}"]`}
       onEscape={onCancel}
-      // Clicking away keeps the work, except for a new event nobody named.
-      onDismiss={isNew && !draft.title.trim() ? onCancel : onSave}
+      // Clicking away keeps the work, except for a new event with nothing in it.
+      onDismiss={isNew && isBlank ? onCancel : onSave}
     >
       <form
         className="editor"
@@ -57,6 +60,11 @@ export function EventEditor({ draft, isNew, colors, onDraft, onSave, onCancel, o
           autoComplete="off"
           value={draft.title}
           onChange={(e) => onDraft({ ...draft, title: e.target.value })}
+        />
+        <NoteInput
+          value={draft.note ?? ''}
+          onChange={(note) => onDraft({ ...draft, note })}
+          onSubmit={onSave}
         />
         <div className="rows">
           <label className="row">

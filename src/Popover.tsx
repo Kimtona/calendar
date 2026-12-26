@@ -32,13 +32,16 @@ export function Popover({ label, anchor, align = 'start', onDismiss, onEscape, c
 
     // The anchor can move while the form changes, so measure it once and stay put.
     const target = findAnchor(anchor)
+    let side: 'below' | 'above' | undefined
     const place = () => {
       const { width, height } = dialog.getBoundingClientRect()
       const clamp = (v: number, max: number) => Math.max(MARGIN, Math.min(v, max - MARGIN))
       const x = target ? (align === 'end' ? target.right - width : target.left) : 0
       const below = (target?.bottom ?? 0) + GAP
       const above = (target?.top ?? 0) - GAP - height
-      const y = below + height + MARGIN <= innerHeight || above < MARGIN ? below : above
+      // Chosen once: growing while someone types must not flip it to the other side.
+      side ??= below + height + MARGIN <= innerHeight || above < MARGIN ? 'below' : 'above'
+      const y = side === 'below' ? below : above
       dialog.style.left = `${clamp(x, innerWidth - width)}px`
       dialog.style.top = `${clamp(y, innerHeight - height)}px`
     }

@@ -92,7 +92,9 @@ export function App() {
 
   function saveEditor() {
     if (!editor) return
-    const event = { ...editor.draft, title: editor.draft.title.trim() }
+    const { note, ...draft } = editor.draft
+    const event: CalendarEvent = { ...draft, title: draft.title.trim() }
+    if (note?.trim()) event.note = note.trim()
     putEvent(event)
     setEditor(null)
     grid.current!.reveal(event.start, event.end, true)
