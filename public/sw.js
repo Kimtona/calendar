@@ -30,7 +30,8 @@ self.addEventListener('fetch', (event) => {
 
   // Pages lets the browser reuse files for ten minutes; ask the server instead.
   const network = fetch(request, { cache: 'no-cache' }).then(async (response) => {
-    if (response.ok) {
+    // An address with a query is a return from signing in: a one-time code, not worth keeping.
+    if (response.ok && !new URL(request.url).search) {
       const copy = response.clone()
       await (await caches.open(CACHE)).put(request, copy)
     }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 
-// Both values are public: they end up in the page. Without them the app has no sharing.
+// Both values are public: they end up in the page. Without them the app has no sync and no sharing.
 const file = JSON.parse(readFileSync(new URL('./server.json', import.meta.url), 'utf8'))
 const url: string = process.env.CALENDAR_SERVER_URL ?? file.url
 const key: string = process.env.CALENDAR_SERVER_KEY ?? file.publishableKey
@@ -12,7 +12,7 @@ if (key && !key.startsWith('sb_publishable_')) {
   throw new Error('server.json must hold the publishable key (sb_publishable_…) and no other key')
 }
 
-/** The page may connect to the sharing server and to nothing else. */
+/** The page may connect to this server and to nothing else. */
 const allowServer: Plugin = {
   name: 'allow-server',
   transformIndexHtml: (html) =>

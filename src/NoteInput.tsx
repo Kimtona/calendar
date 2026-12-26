@@ -20,6 +20,7 @@ export function NoteInput({ value, readOnly, onChange, onSubmit }: Props) {
           placeholder={readOnly ? 'No note' : 'Add a note...'}
           readOnly={readOnly}
           rows={1}
+          maxLength={20000}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {

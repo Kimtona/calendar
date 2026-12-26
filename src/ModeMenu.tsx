@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { ALL, ME, canEdit, isMine, newId, type CalendarEvent, type Mode } from './data'
-import { canShare, tokenIn } from './server'
+import { ALL, ME, isMine, isShared, newId, takesAll, type CalendarEvent, type Mode } from './data'
+import { hasServer, tokenIn } from './server'
 
 const NAME_LENGTH = 30
 
@@ -54,7 +54,7 @@ export function ModeMenu(props: Props) {
 
   function saveDraft() {
     if (page.name !== 'edit') return
-    const token = page.isNew && canShare && tokenIn(page.draft.name)
+    const token = page.isNew && hasServer && tokenIn(page.draft.name)
     if (token) return onLink(token)
     // Links are longer than names, so the field itself has no limit while adding.
     const typed = page.draft.name.trim()
@@ -64,9 +64,9 @@ export function ModeMenu(props: Props) {
   }
 
   function askToDelete(mode: Mode) {
-    if (!mode.share && !events.some((e) => e.mode === mode.id)) return onDelete(mode, null)
+    if (!isShared(mode) && !events.some((e) => e.mode === mode.id)) return onDelete(mode, null)
     // Events must not end up in front of other people just because nobody looked at the default.
-    const personal = modes.find((m) => m.id !== mode.id && !m.share)
+    const personal = modes.find((m) => m.id !== mode.id && !isShared(m))
     setPage({ name: 'delete', mode, moveTo: personal?.id ?? ALL })
   }
 
@@ -81,7 +81,7 @@ export function ModeMenu(props: Props) {
         <span className="mode-name">
           <i className="dot" style={{ background: mode?.color }} />
           <span>{name}</span>
-          {mode?.share && <ShareIcon />}
+          {mode && isShared(mode) && <ShareIcon />}
         </span>
       </button>
     )
@@ -102,10 +102,10 @@ export function ModeMenu(props: Props) {
           <input
             className="title-input"
             aria-label="Mode name"
-            placeholder={isNew && canShare ? 'Name, or a share link' : 'Mode name'}
+            placeholder={isNew && hasServer ? 'Name, or a share link' : 'Mode name'}
             autoFocus
             autoComplete="off"
-            maxLength={isNew && canShare ? undefined : NAME_LENGTH}
+            maxLength={isNew && hasServer ? undefined : NAME_LENGTH}
             readOnly={!isMine(draft)}
             value={draft.name}
             onChange={(e) => setDraft({ name: e.target.value })}
@@ -153,12 +153,12 @@ export function ModeMenu(props: Props) {
     if (page.name === 'delete') {
       const { mode, moveTo } = page
       const count = events.filter((e) => e.mode === mode.id).length
-      const others = modes.filter((m) => m.id !== mode.id && canEdit(m))
+      const others = modes.filter((m) => m.id !== mode.id && takesAll(m))
       return (
         <div>
           <h2>
             Delete {mode.name}
-            {mode.share && ' for everyone'}?
+            {isShared(mode) && ' for everyone'}?
           </h2>
           <div className="rows">
             <label className="row">
@@ -167,7 +167,7 @@ export function ModeMenu(props: Props) {
                 label="What happens to its events"
                 value={moveTo}
                 options={[
-                  ...others.map((m) => ({ value: m.id, label: `Move to ${m.name}${m.share ? ' (shared)' : ''}`, color: m.color })),
+                  ...others.map((m) => ({ value: m.id, label: `Move to ${m.name}${isShared(m) ? ' (shared)' : ''}`, color: m.color })),
                   // ALL is never a mode, so it can stand for "no mode" here.
                   { value: ALL, label: 'Delete them too' },
                 ]}

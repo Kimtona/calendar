@@ -1,15 +1,53 @@
-# 공유 서버 설정
+# 동기화·공유 서버 설정
 
-공유 기능은 [Supabase](https://supabase.com) 프로젝트 하나를 사용합니다. 무료 플랜으로 충분합니다.
+Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 Google 로그인을 사용합니다. 둘 다 무료 범위로 충분합니다.
+순서대로 하면 됩니다. Google과 Supabase가 서로의 값을 필요로 해서 두 사이트를 한 번 오갑니다.
 
-## 프로젝트 만들기
+> `sb_secret_`으로 시작하는 키, 데이터베이스 비밀번호, Google **Client secret**은 저장소나 채팅 어디에도 올리지 마세요. 앱에 필요한 값은 5단계의 두 개뿐입니다.
 
-1. [supabase.com/dashboard](https://supabase.com/dashboard)에서 **New project**를 만듭니다. 지역은 `Northeast Asia (Seoul)`을 권장합니다. 데이터베이스 비밀번호는 만들어서 본인만 보관하세요. 앱에는 필요 없습니다.
-2. **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일 내용을 붙여넣고 실행합니다.
-3. **Authentication → Sign In / Providers**에서 **Allow anonymous sign-ins**를 켭니다. Email 로그인은 쓰지 않으니 꺼도 됩니다.
-4. **Authentication → Rate Limits**에서 익명 로그인 한도를 늘립니다. 기본값은 IP당 시간당 30회라서, 학교처럼 여러 명이 같은 네트워크를 쓰면 부족할 수 있습니다.
-5. **Realtime → Settings**에서 **Allow public access**를 끕니다.
-6. **Settings → API Keys**의 **Publishable key**와 프로젝트 주소를 `server.json`에 넣습니다.
+## 1. Supabase 프로젝트 만들기
+
+1. [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. 지역은 `Northeast Asia (Seoul)`을 권장합니다.
+2. 왼쪽 **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일 내용을 모두 붙여넣고 **Run**.
+3. 같은 곳에서 Cloud sync를 쓸 Google 주소를 등록합니다. **이 목록에 있는 계정만** 서버에 캘린더를 저장할 수 있습니다. 주소는 소문자로 쓰고, 저장소에는 올리지 마세요.
+
+   ```sql
+   insert into private.cloud_users (email) values ('내주소@gmail.com');
+   ```
+
+## 2. Google 로그인 준비하기
+
+[Google Cloud Console](https://console.cloud.google.com/auth/overview)에서 새 프로젝트를 만들고 **Google Auth Platform**을 설정합니다.
+
+1. **Branding**: 앱 이름(예: `Calendar`)과 본인 이메일.
+2. **Audience**: `External`을 고르고 상태는 **Testing**으로 둡니다. **Test users**에 1단계에서 등록한 주소를 추가합니다. Testing 상태에서는 여기 등록한 사람만 Google 로그인을 통과합니다.
+3. **Data Access**: `openid`를 직접 추가하고 `userinfo.email`, `userinfo.profile`이 있는지 확인합니다. Google 캘린더 권한은 필요 없습니다.
+4. **Clients → Create client → Web application**
+   - **Authorized JavaScript origins**: `https://kimtona.github.io`
+   - **Authorized redirect URIs**: `https://<프로젝트 ID>.supabase.co/auth/v1/callback` (정확한 주소는 3단계의 Google 설정 화면에 나옵니다)
+5. 만들어진 **Client ID**와 **Client secret**을 복사해 둡니다.
+
+## 3. Supabase 로그인 설정하기
+
+**Authentication**에서 설정합니다.
+
+1. [**Sign In / Providers**](https://supabase.com/dashboard/project/_/auth/providers)
+   - **Google**: 켜고 Client ID와 Client secret을 붙여넣기
+   - **Allow anonymous sign-ins**: 켜기 (공유 링크를 여는 사람용)
+   - **Email**: 끄기
+2. [**URL Configuration**](https://supabase.com/dashboard/project/_/auth/url-configuration): **Site URL**과 **Redirect URLs**에 모두 `https://kimtona.github.io/calendar/`
+3. [**Hooks**](https://supabase.com/dashboard/project/_/auth/hooks) → **Before User Created** → 종류는 SQL(Postgres 함수), 스키마 `public`, 함수 `check_new_user` → 켜기.
+   **빠뜨리면 안 되는 단계입니다.** 이것이 없으면 모르는 사람이 캘린더를 저장하지는 못해도 빈 계정은 만들 수 있습니다.
+4. **Rate Limits**: 익명 로그인은 기본으로 IP당 시간당 30회입니다. 학교처럼 여러 명이 한 네트워크에서 링크를 연다면 늘리세요.
+
+## 4. 실시간 연결 잠그기
+
+[**Realtime → Settings**](https://supabase.com/dashboard/project/_/realtime/settings)에서 **Allow public access**를 끕니다.
+
+## 5. 앱에 연결하기
+
+**Settings → API Keys**의 **Publishable key**와 프로젝트 주소를 `server.json`에 넣습니다. 이 두 값은 공개되어도 됩니다.
+다른 종류의 키를 넣으면 빌드가 실패합니다.
 
 ```json
 {
@@ -18,15 +56,27 @@
 }
 ```
 
-이 두 값은 공개되어도 됩니다. `sb_secret_`으로 시작하는 키와 데이터베이스 비밀번호는 저장소 어디에도 넣지 마세요. 다른 종류의 키를 넣으면 빌드가 실패합니다.
+## 다른 사람이 용량을 쓰지 못하게 하는 방법
+
+| 단계 | 막는 것 |
+| --- | --- |
+| 앱 | 로그인하지 않은 사람의 데이터는 전송하지 않음 |
+| Google (Testing) | Test users에 없는 계정의 로그인 |
+| 가입 전 검사 (`check_new_user`) | 허용 목록에 없는 계정, 유효한 공유 링크가 없는 익명 계정 생성 |
+| DB 함수 | 매 요청마다 확인. 허용된 Google 계정만 캘린더와 링크를 만들 수 있음 |
+| 한도 | 편집 링크로 들어온 사람도 캘린더당 일정 5,000개, 글자 100만 자, 링크당 200명까지 |
+
+편집 링크를 받은 사람은 위 한도 안에서 그 캘린더에 일정을 쓸 수 있습니다. 문제가 생기면 링크를 끄면 됩니다.
+허용한 계정을 빼려면 `delete from private.cloud_users where email = '...'`을 실행하세요. 바로 적용됩니다.
 
 ## 권한 구조
 
-- 읽기는 RLS(행 단위 접근 규칙)로 제한하고, 테이블 직접 쓰기는 모두 막혀 있습니다. 변경은 권한을 확인하는 DB 함수로만 할 수 있습니다.
-- 권한은 사람이 아니라 **들어온 링크**에 있습니다. 그래서 링크를 바꾸거나 끄면 그 링크를 쓴 모두에게 바로 적용됩니다.
-- 링크는 256비트 난수이고, 서버에는 SHA-256 해시와 복구 링크로 암호화한 사본만 저장됩니다.
+- 모든 테이블은 직접 읽거나 쓸 수 없습니다. 권한을 확인하는 DB 함수로만 접근합니다.
+- 소유자는 Google이 확인한 계정으로 구분합니다. 그래서 별도의 복구 링크가 없습니다. 새 기기에서도 로그인하면 소유자입니다.
+- 받는 사람의 권한은 **들어온 링크**에 있습니다. 링크의 권한, 날짜, 메모 설정을 바꾸거나 끄면 그 링크를 쓴 모두에게 바로 적용됩니다.
+- 날짜 범위와 메모 설정은 서버가 응답을 만들 때 적용합니다. 범위 밖의 일정은 있다는 사실도 알리지 않습니다. 다만 "캘린더가 바뀌었다"는 신호는 범위 밖의 변경에도 갑니다.
+- 링크는 256비트 난수입니다. 소유자의 다른 기기에서도 복사할 수 있도록 서버에 보관합니다.
 - 실시간 신호에는 버전 번호만 들어 있고, 내용은 매번 권한 검사를 거쳐 받아 갑니다.
-- 삭제된 일정은 30일 뒤에 지워집니다.
 
 ## 로컬에서 개발하고 테스트하기
 
@@ -35,8 +85,10 @@ Docker가 필요합니다.
 ```sh
 npx supabase start    # 로컬 서버. 주소와 키가 출력됩니다
 CALENDAR_SERVER_URL=http://127.0.0.1:54321 CALENDAR_SERVER_KEY=sb_publishable_... npm run dev
-SUPABASE_KEY=sb_publishable_... npm run test:server    # 권한 우회 시도 테스트
+SUPABASE_KEY=sb_publishable_... SUPABASE_SECRET=sb_secret_... npm run test:server    # 권한 우회 시도 테스트
 ```
+
+두 키는 로컬 서버의 것입니다. 실제 프로젝트에는 이 테스트를 실행하지 마세요.
 
 ## 무료 플랜에서 알아 둘 점
 

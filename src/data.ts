@@ -15,7 +15,14 @@ export interface CalendarEvent {
   start: Day
   end: Day // inclusive
   color: EventColor
+  /**
+   * Where the event goes on beyond the days shared with us. Then this is only the part
+   * inside them, and it cannot be changed.
+   */
+  cut?: Cut
 }
+
+type Cut = 'start' | 'end' | 'both'
 
 export interface PaletteSettings {
   palette: PaletteName
@@ -30,8 +37,8 @@ export interface Mode extends PaletteSettings {
   name: string
   /** HEX of the dot beside the name. It has nothing to do with event colours. */
   color: string
-  /** Only there while the mode is shared. A mode without it never leaves this browser. */
-  share?: Share
+  /** Only there while the mode is on the server. A mode without it never leaves this browser. */
+  sync?: Sync
 }
 
 export type Role = 'owner' | 'editor' | 'viewer'
@@ -44,23 +51,43 @@ export interface Base {
   /** 0 when nothing has been fetched yet. */
   rev: number
   name: string
+  color: string
   palette: PaletteName
   customColors: string[]
   events: SharedEvent[]
 }
 
-export interface Share {
-  /** Id of the calendar on the server. */
+/** How a mode is connected to the server: as our own calendar, or through somebody's link. */
+export interface Sync {
+  /** Of the calendar if it is our own, otherwise of the link. */
   id: string
   role: Role
-  /** Secret of the link this browser came in with. For an owner, that is the recovery link. */
-  token: string
   /** Whatever the mode and its events differ from this is still to be sent. */
   base: Base
   /** A batch that may or may not have arrived. It is sent again unchanged, so it counts once. */
   sending?: { op: string; ops: Op[] }
-  /** The owner has copied the recovery link. */
-  saved?: boolean
+  /** Our own: the account it is kept in. */
+  account?: string
+  /** Our own: there are links to it. Without them, nobody else can see it. */
+  shared?: boolean
+  link?: Joined
+}
+
+/** What a link gives us. */
+export interface Joined {
+  token: string
+  calendar: string
+  /** The shared days, or null for all of them. */
+  days: Days | null
+  /** Whether we get to see and change notes. */
+  notes: boolean
+  /** When it was last opened, while it is not among our modes. */
+  seen?: Day
+}
+
+export interface Days {
+  first: Day
+  last: Day
 }
 
 interface WireEvent {
@@ -78,11 +105,28 @@ export type Op =
   | ({ op: 'add' } & WireEvent)
   | ({ op: 'edit'; id: string } & Partial<WireEvent>)
   | { op: 'del'; id: string }
-  | { op: 'set'; name?: string; palette?: Pick<PaletteSettings, 'palette' | 'customColors'> }
+  | { op: 'set'; name?: string; color?: string; palette?: Pick<PaletteSettings, 'palette' | 'customColors'> }
 
-export const canEdit = (mode: Mode) => mode.share?.role !== 'viewer'
-/** Name and palette of a shared mode are the owner's. */
-export const isMine = (mode: Mode) => !mode.share || mode.share.role === 'owner'
+export const canEdit = (mode: Mode) => mode.sync?.role !== 'viewer'
+export const canEditEvent = (event: CalendarEvent, mode: Mode) => canEdit(mode) && !event.cut
+/** Name and palette of a mode that came with a link are its owner's. */
+export const isMine = (mode: Mode) => !mode.sync?.link
+/** Whether anyone else can see what is in it. Being on the server alone does not mean that. */
+export const isShared = (mode: Mode) => !!mode.sync?.link || !!mode.sync?.shared
+export const daysOf = (mode: Mode): Days | null => mode.sync?.link?.days ?? null
+export const hasNotes = (mode: Mode) => mode.sync?.link?.notes !== false
+/** Whether every event can go there as it is. */
+export const takesAll = (mode: Mode) => canEdit(mode) && !daysOf(mode) && hasNotes(mode)
+export const takes = (mode: Mode, event: CalendarEvent) => {
+  const days = daysOf(mode)
+  return (
+    canEdit(mode) &&
+    (!days || (event.start >= days.first && event.end <= days.last)) &&
+    (hasNotes(mode) || !event.note?.trim())
+  )
+}
+export const clampDay = (day: Day, days: Days | null) =>
+  days ? Math.min(days.last, Math.max(days.first, day)) : day
 
 export interface CalendarData {
   /** Never empty: the Me mode is always there. */
@@ -92,6 +136,8 @@ export interface CalendarData {
    * drawn higher. One list keeps the order the same in a mode and in All.
    */
   events: CalendarEvent[]
+  /** Our own calendars that the server still has to delete (true) or to bring back (false). */
+  removals: Record<string, boolean>
 }
 
 export const ME = 'me'
@@ -128,16 +174,19 @@ export function moveToMode(event: CalendarEvent, from: Mode, to: Mode): Calendar
 export const newId = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
 
-/** Moving in or out of a shared mode makes a new event, so no id is ever in two calendars. */
-export const settle = (event: CalendarEvent, from: Mode, to: Mode): CalendarEvent =>
-  from.id !== to.id && (from.share || to.share) ? { ...event, id: newId() } : event
+/** Moving in or out of a mode on the server makes a new event, so no id is ever in two calendars. */
+export function settle(event: CalendarEvent, from: Mode, to: Mode): CalendarEvent {
+  if (from.id === to.id) return event
+  const { cut: _, ...whole } = event
+  return from.sync || to.sync ? { ...whole, id: newId() } : whole
+}
 
-const fields = ['title', 'note', 'start', 'end', 'color'] as const
+const fields = ['title', 'note', 'start', 'end', 'color', 'cut'] as const
 
 export const sameContent = (a: Omit<CalendarEvent, 'mode'>, b: Omit<CalendarEvent, 'mode'>) =>
   fields.every((f) => a[f] === b[f])
 
-function mergeNote(mine = '', before = '', theirs = ''): string {
+export function mergeNote(mine = '', before = '', theirs = ''): string {
   if (mine === before) return theirs
   if (theirs === before) return mine
   // Both changed it. Clearing it loses against writing something.
@@ -193,20 +242,28 @@ export function revert(now: CalendarData, from: CalendarData, to: CalendarData):
     })
     return list
   }
+  const modes = restore(now.modes, from.modes, to.modes, (mode, was) => ({ ...was, sync: mode.sync }))
+  const removals = { ...now.removals }
+  // Deleted then, so it has to come back on the server, and the other way round.
+  for (const id of Object.keys(to.removals)) if (!(id in from.removals)) removals[id] = false
+  for (const { id, sync } of now.modes) {
+    if (sync?.account && !modes.some((m) => m.id === id)) removals[sync.id] = true
+  }
   return {
-    modes: restore(now.modes, from.modes, to.modes, (mode, was) => ({ ...was, share: mode.share })),
+    modes,
     events: restore(now.events, from.events, to.events, (event, was, became) => ({
       ...mergeContent(was, became, event),
       mode: was.mode === became.mode ? event.mode : was.mode,
     })),
+    removals,
   }
 }
 
 // ---- File format ----
 
-/** 1: events in no particular order. 2: ordered events. 3: modes. 4: some mode is shared. */
+/** 1: events in no particular order. 2: ordered events. 3: modes. 4: some of it is on the server. */
 const VERSION = 3
-export const SHARED_VERSION = 4
+export const SYNCED_VERSION = 4
 
 const writeEvent = ({ id, title, note, start, end, color }: Omit<CalendarEvent, 'mode'>) => ({
   id,
@@ -217,34 +274,36 @@ const writeEvent = ({ id, title, note, start, end, color }: Omit<CalendarEvent, 
   color,
 })
 
-/** Text for this browser's storage, or for a file: that one never says how a mode is shared. */
-export function serialize({ modes, events }: CalendarData, target: 'storage' | 'file'): string {
-  const withShare = target === 'storage' && modes.some((m) => m.share)
+/** Text for this browser's storage, or for a file: that one says nothing about the server. */
+export function serialize({ modes, events, removals }: CalendarData, target: 'storage' | 'file'): string {
+  const withSync =
+    target === 'storage' && (modes.some((m) => m.sync) || Object.keys(removals).length > 0)
   return JSON.stringify(
     {
-      version: withShare ? SHARED_VERSION : VERSION,
-      modes: modes.map(({ id, name, color, palette, customColors, activeSlot, share }) => ({
+      version: withSync ? SYNCED_VERSION : VERSION,
+      modes: modes.map(({ id, name, color, palette, customColors, activeSlot, sync }) => ({
         id,
         name,
         color,
         palette,
         customColors,
         activeSlot,
-        ...(withShare &&
-          share && {
-            share: {
-              ...share,
+        ...(withSync &&
+          sync && {
+            sync: {
+              ...sync,
               base: {
-                ...share.base,
-                events: share.base.events.map((e) => ({ ...writeEvent(e), sort: e.sort })),
+                ...sync.base,
+                events: sync.base.events.map((e) => ({ ...writeEvent(e), sort: e.sort, cut: e.cut })),
               },
             },
           }),
       })),
       events: events.map(({ mode, ...event }) => {
         const { id, ...rest } = writeEvent(event)
-        return { id, mode, ...rest }
+        return { id, mode, ...rest, ...(withSync && { cut: event.cut }) }
       }),
+      ...(withSync && { removals }),
     },
     null,
     2,
@@ -256,6 +315,8 @@ export const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 const isSlot = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 5
+
+const readCut = (v: unknown): { cut?: Cut } => (v === 'start' || v === 'end' || v === 'both' ? { cut: v } : {})
 
 function readEvent(raw: unknown): CalendarEvent | null {
   if (!isRecord(raw)) return null
@@ -280,33 +341,42 @@ export function readShared(raw: unknown): SharedEvent | null {
   const event = readEvent({ ...raw, color })
   if (!event) return null
   const { mode: _, ...rest } = event
-  return { ...rest, sort: raw.sort }
+  return { ...rest, sort: raw.sort, ...readCut(raw.cut) }
 }
 
 const ROLES: Role[] = ['owner', 'editor', 'viewer']
 
-function readShare(raw: unknown): Share | undefined {
+/** The days a link is limited to, the way they travel. */
+export function readDays(from: unknown, to: unknown): Days | null {
+  const first = parseDay(from)
+  const last = parseDay(to)
+  return first === null || last === null ? null : { first, last }
+}
+
+function readSync(raw: unknown): Sync | undefined {
   if (!isRecord(raw) || !isRecord(raw.base)) return
-  const { id, token, base, sending, saved } = raw
+  const { id, account, shared, link, base, sending } = raw
   const role = ROLES.find((role) => role === raw.role)
-  if (typeof id !== 'string' || typeof token !== 'string' || !role) return
+  if (typeof id !== 'string' || !role) return
+  const joined = isRecord(link) && typeof link.token === 'string' ? (link as unknown as Joined) : undefined
+  if (!joined && typeof account !== 'string') return
   const { activeSlot: _, ...palette } = readPalette(base)
   const events = Array.isArray(base.events) ? base.events.map(readShared) : []
   return {
     id,
     role,
-    token,
     base: {
       // Something is missing, so fetch it all again.
       rev: typeof base.rev === 'number' && !events.includes(null) ? base.rev : 0,
       name: typeof base.name === 'string' ? base.name : '',
+      color: parseHex(base.color) ?? '',
       ...palette,
       events: events.filter((e) => e !== null),
     },
     ...(isRecord(sending) && typeof sending.op === 'string' && Array.isArray(sending.ops)
       ? { sending: { op: sending.op, ops: sending.ops as Op[] } }
       : {}),
-    ...(saved === true ? { saved } : {}),
+    ...(joined ? { link: joined } : { account: account as string, ...(shared === true && { shared }) }),
   }
 }
 
@@ -322,14 +392,14 @@ export function readPalette(raw: Record<string, unknown>): PaletteSettings {
 function readMode(raw: unknown, source: 'storage' | 'file'): Mode | null {
   if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || raw.id === ALL) return null
   const name = typeof raw.name === 'string' ? raw.name.trim() : ''
-  // A file must not be able to turn sharing on.
-  const share = source === 'storage' ? readShare(raw.share) : undefined
+  // A file must not be able to connect anything to the server.
+  const sync = source === 'storage' ? readSync(raw.sync) : undefined
   return {
     id: raw.id,
     name: name || (raw.id === ME ? 'Me' : 'Untitled'),
     color: parseHex(raw.color) ?? PRESETS.Lavender[0],
     ...readPalette(raw),
-    ...(share && { share }),
+    ...(sync && { sync }),
   }
 }
 
@@ -364,8 +434,11 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
   for (const item of raw.events) {
     const event = readEvent(item)
     if (!event) skipped++
-    // An event must never end up in a mode that does not exist, where nobody could see it.
-    else events.set(event.id, modes.has(event.mode) ? event : { ...event, mode: ME })
+    else {
+      if (source === 'storage' && isRecord(item)) Object.assign(event, readCut(item.cut))
+      // An event must never end up in a mode that does not exist, where nobody could see it.
+      events.set(event.id, modes.has(event.mode) ? event : { ...event, mode: ME })
+    }
   }
 
   const ordered = typeof raw.version === 'number' && raw.version >= 2
@@ -375,6 +448,8 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
     data: {
       modes: [...modes.values()],
       events: ordered ? [...events.values()] : defaultOrder([...events.values()]),
+      removals:
+        source === 'storage' && isRecord(raw.removals) ? (raw.removals as Record<string, boolean>) : {},
     },
   }
 }
@@ -386,7 +461,7 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
  * comes in as a copy of its own.
  */
 export function mergeFile(data: CalendarData, file: ParsedFile, home: Mode): CalendarData {
-  const shared = new Set(data.modes.filter((m) => m.share).map((m) => m.id))
+  const shared = new Set(data.modes.filter(isShared).map((m) => m.id))
   const inShared = new Set(data.events.filter((e) => shared.has(e.mode)).map((e) => e.id))
   const copyId = (id: string) => `${id}-copy`
 
@@ -399,12 +474,15 @@ export function mergeFile(data: CalendarData, file: ParsedFile, home: Mode): Cal
         .map((m) => [m.id, m]),
     )
     events = events.map((e) => (shared.has(e.mode) ? { ...e, mode: copyId(e.mode) } : e))
-    modes = modes.map((m) => incoming.get(m.id) ?? m)
+    modes = modes.map((m) => {
+      const file = incoming.get(m.id)
+      return file ? { ...file, sync: m.sync } : m
+    })
     const known = new Set(modes.map((m) => m.id))
     modes = [...modes, ...[...incoming.values()].filter((m) => !known.has(m.id))]
   } else {
     // A file never adds to a shared mode by itself.
-    let into = [home, ...modes].find((m) => !m.share)
+    let into = [home, ...modes].find((m) => !isShared(m))
     if (!into) {
       into = { ...defaultMe(), id: newId(), name: 'Imported' }
       modes = [...modes, into]
@@ -417,5 +495,9 @@ export function mergeFile(data: CalendarData, file: ParsedFile, home: Mode): Cal
     modes = modes.map((m) => (m.id === id ? { ...m, palette, customColors, activeSlot } : m))
   }
   const ids = new Set(events.map((e) => e.id))
-  return { modes, events: [...data.events.filter((e) => !ids.has(e.id)), ...events] }
+  // An event that the file has in another mode is a new one there, see `settle`.
+  const modeOf = new Map(data.events.map((e) => [e.id, e.mode]))
+  const byId = new Map(modes.map((m) => [m.id, m]))
+  events = events.map((e) => settle(e, byId.get(modeOf.get(e.id) ?? e.mode) ?? byId.get(e.mode)!, byId.get(e.mode)!))
+  return { ...data, modes, events: [...data.events.filter((e) => !ids.has(e.id)), ...events] }
 }

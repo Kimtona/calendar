@@ -1,11 +1,14 @@
 import { createClient, isAuthRetryableFetchError, type SupabaseClient } from '@supabase/supabase-js'
-import type { PaletteSettings, Role } from './data'
+import { readDays, type Days, type Mode, type Role } from './data'
+import { formatDay } from './dates'
 import type { State } from './merge'
 
 declare const __SERVER__: { url: string; key: string }
 
 /** False in a build without a server, and where the browser has no Web Crypto. */
-export const canShare = !!__SERVER__.url && !!globalThis.crypto?.subtle
+export const hasServer = !!__SERVER__.url && !!globalThis.crypto?.subtle
+/** Google has to be able to send us back here, which does not work for a file. */
+export const canSignIn = hasServer && location.protocol !== 'file:'
 
 /** `offline` means that trying again later can help. */
 export class ServerError extends Error {
@@ -37,110 +40,212 @@ export async function exclusively<T>(name: string, run: () => Promise<T>): Promi
 
 // ---- Connection ----
 
-// Created on first use, so nothing is contacted by people who do not share.
-let client: SupabaseClient | undefined
-const connect = () =>
-  (client ??= createClient(__SERVER__.url, __SERVER__.key, {
-    auth: { storageKey: 'calendar.session', detectSessionInUrl: false },
-  }))
-
-/** Makes sure there is an account. It is anonymous and lives in this browser. */
-async function signIn() {
-  const { auth } = connect()
-  const { data, error } = await auth.getSession()
-  if (data.session) return
-  if (error && isAuthRetryableFetchError(error)) throw new ServerError(error.message, true)
-  await exclusively('calendar.session', async () => {
-    if ((await auth.getSession()).data.session) return
-    const { error } = await auth.signInAnonymously()
-    if (error?.status === 429) {
-      throw new ServerError('Too many people joined from this network. Try again in an hour.', true)
-    }
-    if (error) throw new ServerError(error.message, isAuthRetryableFetchError(error))
+const ACCOUNT_KEY = 'calendar.account'
+const open = (storageKey: string) =>
+  createClient(__SERVER__.url, __SERVER__.key, {
+    auth: { storageKey, detectSessionInUrl: false, flowType: 'pkce' },
   })
-}
 
-async function call<T>(name: string, args: Record<string, unknown>, again = true): Promise<T> {
-  await signIn()
-  const { data, error, status } = await connect()
-    .rpc(name, args)
-    .abortSignal(AbortSignal.timeout(TIMEOUT))
+// Created on first use, so nothing is contacted by people who neither sync nor open links.
+// The two know nothing of each other: signing in or out does not touch what came with a link.
+let owner: SupabaseClient | undefined
+let guest: SupabaseClient | undefined
+/** Signed in with Google, for our own calendars. */
+const asOwner = () => (owner ??= open(ACCOUNT_KEY))
+/** An anonymous account that lives in this browser, for links. */
+const asGuest = () => (guest ??= open('calendar.session'))
+
+async function call<T>(client: SupabaseClient, name: string, args: Record<string, unknown>): Promise<T> {
+  const { data, error, status } = await client.rpc(name, args).abortSignal(AbortSignal.timeout(TIMEOUT))
   if (!error) return data as T
-  // The account no longer exists. A new one gets back in with the links we have.
-  if (again && (status === 401 || error.code === '23503')) {
-    await connect().auth.signOut({ scope: 'local' })
-    return call(name, args, false)
-  }
-  throw new ServerError(
-    // Our own limits explain themselves. Other messages are for developers.
-    error.code === '54000' ? error.message : 'The server did not accept this',
-    status < 400 || status >= 500 || status === 401 || status === 429,
+  throw Object.assign(
+    new ServerError(
+      // Our own limits explain themselves. Other messages are for developers.
+      error.code === '54000' ? error.message : 'The server did not accept this',
+      status < 400 || status >= 500 || status === 401 || status === 429,
+    ),
+    // The account no longer exists.
+    { gone: status === 401 || error.code === '23503' },
   )
 }
 
-/** Calls back when the calendar changes on the server, with its new revision if known. */
-export function listen(
-  calendar: string,
-  onChange: (rev?: number) => void,
+/** Calls back whenever something changes on the server that this topic is about. */
+function listen(
+  client: SupabaseClient,
+  topic: string,
+  onChange: (payload: Record<string, unknown>) => void,
   onLive: (live: boolean) => void,
 ): () => void {
-  const channel = connect()
-    .channel(`calendar:${calendar}`, { config: { private: true } })
-    .on('broadcast', { event: 'changed' }, ({ payload }) => {
-      const rev: unknown = payload?.rev
-      onChange(typeof rev === 'number' ? rev : undefined)
-    })
+  const channel = client
+    .channel(topic, { config: { private: true } })
+    .on('broadcast', { event: 'changed' }, ({ payload }) => onChange(payload ?? {}))
     .subscribe((status) => onLive(status === 'SUBSCRIBED'))
-  return () => void connect().removeChannel(channel)
+  return () => void client.removeChannel(channel)
 }
 
-export const syncCalendar = (calendar: string, since: number, op: string | null, ops: unknown[]) =>
-  call<({ access: true } & State) | { access: false }>('sync_calendar', {
-    p_calendar: calendar,
-    p_since: since,
-    p_op: op,
-    p_ops: ops,
-  })
+// ---- Our own account ----
 
-// ---- Links ----
-
-const encode = (text: string) => new TextEncoder().encode(text)
-const sha256 = async (text: string) =>
-  new Uint8Array(await crypto.subtle.digest('SHA-256', encode(text)))
-
-const toBase64 = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-const fromBase64 = (text: string) =>
-  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
-
-const newToken = () => toBase64(crypto.getRandomValues(new Uint8Array(32)))
-/** The server only ever sees this until somebody uses the link. */
-const hash = async (token: string) =>
-  [...(await sha256(token))].map((b) => b.toString(16).padStart(2, '0')).join('')
-
-/**
- * Links are stored encrypted with the recovery link, so that every browser of the
- * owner can show them again while the server cannot.
- */
-const sealingKey = async (ownerToken: string) =>
-  crypto.subtle.importKey('raw', await sha256(`seal:${ownerToken}`), 'AES-GCM', false, ['encrypt', 'decrypt'])
-
-async function seal(token: string, ownerToken: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await sealingKey(ownerToken)
-  const text = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encode(token))
-  return `${toBase64(iv)}.${toBase64(new Uint8Array(text))}`
+export interface Account {
+  id: string
+  email: string
 }
 
-async function unseal(sealed: string | null, ownerToken: string): Promise<string | null> {
+/** Who is signed in. Read from storage, so that it is known at once and without a connection. */
+export function getAccount(): Account | null {
   try {
-    const [iv, text] = sealed!.split('.').map(fromBase64)
-    const key = await sealingKey(ownerToken)
-    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv! }, key, text!))
+    const { user } = JSON.parse(localStorage.getItem(ACCOUNT_KEY)!)
+    return typeof user.id === 'string' ? { id: user.id, email: String(user.email ?? '') } : null
   } catch {
     return null
   }
 }
+
+/** Reports signing in and out, also in other windows and when the server ends it. */
+export function watchAccount(onChange: (account: Account | null) => void): () => void {
+  let last = getAccount()?.id
+  const check = () => {
+    const account = getAccount()
+    if (account?.id === last) return
+    last = account?.id
+    onChange(account)
+  }
+  const onStorage = (e: StorageEvent) => e.key === ACCOUNT_KEY && check()
+  window.addEventListener('storage', onStorage)
+  const subscription = last ? asOwner().auth.onAuthStateChange(() => void setTimeout(check)) : undefined
+  return () => {
+    window.removeEventListener('storage', onStorage)
+    subscription?.data.subscription.unsubscribe()
+  }
+}
+
+/** Leaves the page. Google sends the browser back to it, see `finishSignIn`. */
+export async function signIn() {
+  const { error } = await asOwner().auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: location.origin + location.pathname,
+      queryParams: { prompt: 'select_account' },
+    },
+  })
+  if (error) throw new ServerError('Couldn’t start signing in', true)
+}
+
+/** Completes signing in if that is how this page was opened. Returns what went wrong, or null. */
+export async function finishSignIn(): Promise<string | null> {
+  if (!canSignIn) return null
+  const query = new URLSearchParams(location.search)
+  const [code, failure] = [query.get('code'), query.get('error')]
+  if (!code && !failure) return null
+  history.replaceState(null, '', location.pathname)
+  if (!code) {
+    return query.get('error_description')?.includes('cannot be used')
+      ? 'This Google account can’t use cloud sync here. Your calendar stays on this device.'
+      : 'You are not signed in. Your calendar stays on this device.'
+  }
+  const { error } = await asOwner().auth.exchangeCodeForSession(code)
+  if (!error) return null
+  return isAuthRetryableFetchError(error)
+    ? 'Couldn’t reach the server. Try signing in again.'
+    : 'Signing in didn’t finish. Try again in this window.'
+}
+
+/** Everything stays on this device. */
+export async function signOut() {
+  const telling = asOwner().auth.signOut({ scope: 'local' }).catch(() => {})
+  // Do not wait for a server that does not answer.
+  await Promise.race([telling, new Promise((resolve) => setTimeout(resolve, 3000))])
+  localStorage.removeItem(ACCOUNT_KEY) // still there if the server could not be reached
+}
+
+async function callAsOwner<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  const { data, error } = await asOwner().auth.getSession()
+  if (!data.session) throw new ServerError('You are signed out', !!error && isAuthRetryableFetchError(error))
+  return call<T>(asOwner(), name, args)
+}
+
+export type Answer = ({ access: true } & State) | { access: false; deleted?: boolean }
+
+export const listCalendars = () =>
+  callAsOwner<
+    | { allowed: false }
+    | { allowed: true; calendars: { id: string; key: string; rev: number; deleted: boolean }[] }
+  >('list_calendars')
+
+/** Null if another device has made one since we last looked: then `known` is not all of them. */
+export const createCalendar = (
+  id: string,
+  known: number,
+  { id: key, name, color, palette, customColors }: Mode,
+  ops: unknown[],
+) =>
+  callAsOwner<number | null>('create_calendar', {
+    p_id: id,
+    p_known: known,
+    p_key: key,
+    p_name: name,
+    p_color: color,
+    p_palette: { palette, customColors },
+    p_ops: ops,
+  })
+
+export const deleteCalendar = (calendar: string, deleted: boolean) =>
+  callAsOwner('delete_calendar', { p_calendar: calendar, p_deleted: deleted })
+
+export const syncCalendar = (calendar: string, since: number, op: string | null, ops: unknown[]) =>
+  callAsOwner<Answer>('sync_calendar', { p_calendar: calendar, p_since: since, p_op: op, p_ops: ops })
+
+/** One channel tells about all of our calendars. */
+export const listenToAccount = (
+  { id }: Account,
+  onChange: (calendar: string, rev: number) => void,
+  onLive: (live: boolean) => void,
+) => listen(asOwner(), `account:${id}`, (p) => onChange(String(p.calendar), Number(p.rev)), onLive)
+
+// ---- Links to our own calendars ----
+
+export interface LinkOptions {
+  role: 'editor' | 'viewer'
+  /** The days that are shared, or null for all of them. */
+  days: Days | null
+  notes: boolean
+}
+
+export interface Link extends LinkOptions {
+  id: string
+  token: string
+  /** How many browsers have opened it. */
+  people: number
+}
+
+const options = ({ role, days, notes }: LinkOptions) => ({
+  p_role: role,
+  p_from: days && formatDay(days.first),
+  p_to: days && formatDay(days.last),
+  p_notes: notes,
+})
+
+/** 256 random bits: nobody can guess one. */
+const newToken = () =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+
+export async function listLinks(calendar: string): Promise<Link[]> {
+  type Row = Omit<Link, 'days'> & { from: unknown; to: unknown }
+  const rows = await callAsOwner<Row[]>('list_links', { p_calendar: calendar })
+  return rows.map(({ from, to, ...link }) => ({ ...link, days: readDays(from, to) }))
+}
+
+export const createLink = (calendar: string, link: LinkOptions) =>
+  callAsOwner('create_link', { p_calendar: calendar, ...options(link), p_token: newToken() })
+
+export const updateLink = (link: string, to: LinkOptions) =>
+  callAsOwner('update_link', { p_link: link, ...options(to) })
+
+export const deleteLink = (link: string) => callAsOwner('delete_link', { p_link: link })
+
+export const resetLink = (link: string) => callAsOwner('reset_link', { p_link: link, p_token: newToken() })
 
 const HOME = 'https://kimtona.github.io/calendar/'
 const LINK_PATTERN = /#join=([\w-]{43})(?![\w-])/
@@ -153,75 +258,66 @@ export function linkFor(token: string): string {
 
 export const tokenIn = (text: string): string | null => LINK_PATTERN.exec(text)?.[1] ?? null
 
-export interface Link {
-  id: string
-  role: 'editor' | 'viewer'
-  /** Null if it was made with a recovery link that this browser does not have. */
-  token: string | null
-  /** How many browsers came in with it. */
-  people: number
-}
+// ---- Calendars we have a link to ----
 
-type Row = { id: string; role: Role; sealed: string | null; people: number }
-
-export async function listLinks(calendar: string, ownerToken: string): Promise<Link[]> {
-  const rows = await call<Row[]>('list_links', { p_calendar: calendar })
-  return Promise.all(
-    rows.flatMap(({ id, role, sealed, people }) =>
-      role === 'owner' ? [] : [unseal(sealed, ownerToken).then((token) => ({ id, role, token, people }))],
-    ),
-  )
-}
-
-export async function createCalendar(name: string, { palette, customColors }: PaletteSettings) {
-  const token = newToken()
-  const id = await call<string>('create_calendar', {
-    p_name: name,
-    p_palette: { palette, customColors },
-    p_owner_hash: await hash(token),
-  })
-  return { id, token }
-}
-
-export async function createLink(calendar: string, ownerToken: string, role: Link['role']) {
-  const token = newToken()
-  await call('create_link', {
-    p_calendar: calendar,
-    p_role: role,
-    p_hash: await hash(token),
-    p_sealed: await seal(token, ownerToken),
+/** Makes sure there is an account. The server only makes one for somebody with a working link. */
+async function enter(token: string): Promise<boolean> {
+  const { auth } = asGuest()
+  const { data, error } = await auth.getSession()
+  if (data.session) return true
+  if (error && isAuthRetryableFetchError(error)) throw new ServerError(error.message, true)
+  return exclusively('calendar.session', async () => {
+    if ((await auth.getSession()).data.session) return true
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+    const invite = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+    const { error } = await auth.signInAnonymously({ options: { data: { invite } } })
+    if (error?.status === 403) return false
+    if (error?.status === 429) {
+      throw new ServerError('Too many people opened links from this network. Try again in an hour.', true)
+    }
+    if (error) throw new ServerError(error.message, isAuthRetryableFetchError(error))
+    return true
   })
 }
 
-export const setLinkRole = (link: string, role: Link['role']) =>
-  call('set_link_role', { p_link: link, p_role: role })
-
-export const deleteLink = (link: string) => call('delete_link', { p_link: link })
-
-export async function resetLink(link: string, ownerToken: string) {
-  const token = newToken()
-  await call('reset_link', { p_link: link, p_hash: await hash(token), p_sealed: await seal(token, ownerToken) })
-}
-
-/** Returns the new recovery link's token. The old one and everyone who used it are out. */
-export async function resetRecovery(calendar: string, ownerToken: string): Promise<string> {
-  const token = newToken()
-  const sealed: Record<string, string> = {}
-  for (const link of await listLinks(calendar, ownerToken)) {
-    if (link.token) sealed[link.id] = await seal(link.token, token)
+/** Null if the link does not work. */
+async function callAsGuest<T>(token: string, name: string, args: Record<string, unknown>): Promise<T | null> {
+  if (!(await enter(token))) return null
+  try {
+    return await call<T>(asGuest(), name, args)
+  } catch (error) {
+    if (!(error as { gone?: boolean }).gone) throw error
+    // Accounts that were not used for long are removed. A new one gets in with the same link.
+    await asGuest().auth.signOut({ scope: 'local' })
+    return (await enter(token)) ? call<T>(asGuest(), name, args) : null
   }
-  await call('reset_owner_link', { p_calendar: calendar, p_hash: await hash(token), p_sealed: sealed })
-  return token
 }
 
 export interface Invitation {
+  link: string
   calendar: string
   name: string
+  color: string
   role: Role
+  from: string | null
+  to: string | null
+  notes: boolean
 }
 
-/** What a link leads to, or null if it does not work (any more). */
-export const peekLink = (token: string) => call<Invitation | null>('peek_link', { p_token: token })
-export const joinLink = (token: string) => call<Invitation | null>('join_link', { p_token: token })
-export const leaveCalendar = (calendar: string) => call('leave_calendar', { p_calendar: calendar })
-export const deleteCalendar = (calendar: string) => call('delete_calendar', { p_calendar: calendar })
+/** Null if the link does not work (any more). */
+export const joinLink = (token: string) => callAsGuest<Invitation>(token, 'join_link', { p_token: token })
+export const leaveLink = (token: string, link: string) => callAsGuest(token, 'leave_link', { p_link: link })
+
+export const syncLink = async (
+  token: string,
+  link: string,
+  since: number,
+  op: string | null,
+  ops: unknown[],
+): Promise<Answer> =>
+  (await callAsGuest<Answer>(token, 'sync_link', { p_link: link, p_since: since, p_op: op, p_ops: ops })) ?? {
+    access: false,
+  }
+
+export const listenToLink = (link: string, onChange: (rev?: number) => void, onLive: (live: boolean) => void) =>
+  listen(asGuest(), `link:${link}`, (p) => onChange(typeof p.rev === 'number' ? p.rev : undefined), onLive)

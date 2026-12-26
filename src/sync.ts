@@ -1,97 +1,144 @@
 import { type CalendarData, type CalendarEvent, type Mode } from './data'
-import { changes, endShare, integrate, keepUnsent, removeMode, type State } from './merge'
-import { ServerError, exclusively, joinLink, listen, syncCalendar } from './server'
+import {
+  changes,
+  connect,
+  disconnect,
+  integrate,
+  keepUnsent,
+  removeMode,
+  renew,
+  upload,
+  type Remote,
+  type State,
+} from './merge'
+import {
+  ServerError,
+  createCalendar,
+  deleteCalendar,
+  exclusively,
+  joinLink,
+  listCalendars,
+  listenToAccount,
+  listenToLink,
+  syncCalendar,
+  syncLink,
+  type Account,
+} from './server'
 
-export type Status = { state: 'ok' | 'offline' } | { state: 'problem'; message: string }
+export type Status = { state: 'ok' | 'busy' | 'offline' } | { state: 'problem'; message: string }
+
+/** Stands for the account as a whole where statuses are kept by id. */
+export const ACCOUNT = 'account'
 
 export interface Host {
   get: () => CalendarData
   change: (change: (data: CalendarData) => CalendarData) => void
-  onStatus: (calendar: string, status: Status | null) => void
+  onStatus: (id: string, status: Status | null) => void
   /** Events that were edited here after somebody had deleted them. */
   onLost: (events: CalendarEvent[]) => void
-  onEnd: (text: string) => void
+  onNotice: (text: string) => void
+  /** About to bring this device's modes together with those of the account. */
+  onConnect: () => void
+  /** Modes that have another id now. */
+  onRenamed: (renamed: Map<string, string>) => void
 }
 
 const BATCH = 500
 const POLL = 60_000
+const BUSY_AFTER = 700
+
+interface Worker {
+  request: (delay?: number) => void
+  stop: () => void
+}
 
 /**
- * Keeps shared modes in step with the server. It is given the whole calendar but looks
- * at nothing except modes with a `share`; without any, it does nothing at all.
+ * Keeps modes in step with the server: our own if `account` is signed in, and those that
+ * came with a link. Without either, it does nothing at all.
  */
-export function startSync(host: Host) {
-  const calendars = new Map<string, { request: (delay?: number) => void; stop: () => void }>()
+export function startSync(host: Host, account: Account | null) {
+  const workers = new Map<string, Worker>()
+  const isOwn = (mode: Mode) => !!account && mode.sync?.account === account.id
+  const find = (id: string): Mode | undefined => host.get().modes.find((m) => m.sync?.id === id)
+  const unsent = (id: string) => {
+    const mode = find(id)
+    return !!mode && (!!mode.sync!.sending || changes(host.get(), mode).length > 0)
+  }
 
-  const find = (id: string): Mode | undefined => host.get().modes.find((m) => m.share?.id === id)
+  // ---- One mode ----
 
   /** Changes a mode if it is still the way it was when we looked. */
   function ifUnchanged(id: string, seen: Mode, change: (data: CalendarData, mode: Mode) => CalendarData) {
     host.change((data) => {
-      const mode = data.modes.find((m) => m.share?.id === id)
+      const mode = data.modes.find((m) => m.sync?.id === id)
       const same =
-        mode?.share?.base.rev === seen.share!.base.rev && mode.share.sending?.op === seen.share!.sending?.op
+        mode?.sync?.base.rev === seen.sync!.base.rev && mode.sync.sending?.op === seen.sync!.sending?.op
       return mode && same ? change(data, mode) : data
     })
   }
 
-  function loseAccess(id: string) {
+  function lose(id: string) {
     let text = ''
     host.change((data) => {
-      const mode = data.modes.find((m) => m.share?.id === id)
+      const mode = data.modes.find((m) => m.sync?.id === id)
       if (!mode) return data
-      if (mode.share!.role === 'owner') {
-        text = `${mode.name} is no longer shared. This device keeps its own copy.`
-        return endShare(data, mode)
-      }
       const rescued = keepUnsent(data, mode)
-      text = `${mode.name} is no longer shared with you`
+      text = mode.sync!.link
+        ? `${mode.name} is no longer shared with you`
+        : `${mode.name} was deleted on another device`
       if (rescued.kept) text += '. Your unsent changes were kept.'
       return removeMode(rescued.data, mode.id)
     })
-    if (text) host.onEnd(text)
+    if (text) host.onNotice(text)
   }
 
   function receive(id: string, seen: Mode, state: State) {
     let lost: CalendarEvent[] = []
-    let denied = ''
+    let text = ''
     ifUnchanged(id, seen, (data, mode) => {
-      if (state.role === 'viewer' && mode.share!.role !== 'viewer') {
-        const rescued = keepUnsent(data, mode)
+      const denied = state.role === 'viewer' && mode.sync!.role !== 'viewer'
+      if (denied || state.refused?.length) {
+        const rescued = keepUnsent(data, mode, denied ? undefined : new Set(state.refused))
         data = rescued.data
-        denied = `You can only view ${mode.name} now`
-        if (rescued.kept) denied += '. Your unsent changes were kept.'
+        if (denied) text = `You can only view ${mode.name} now`
+        else if (rescued.kept) text = `A change in ${mode.name} is outside the shared dates now`
+        if (rescued.kept) text += '. Your unsent changes were kept.'
       }
-      const result = integrate(data, mode, seen.share!.sending?.ops ?? [], state)
+      const result = integrate(data, mode, seen.sync!.sending?.ops ?? [], state)
       lost = result.lost
       return result.data
     })
-    if (denied) host.onEnd(denied)
+    if (text) host.onNotice(text)
     else if (lost.length) host.onLost(lost)
   }
 
   /** Sends what there is to send and fetches what is new, until both sides agree. */
   async function catchUp(id: string) {
+    let rejoined = false
     for (;;) {
       const now = find(id)
       if (!now) return
-      if (!now.share!.sending) {
+      if (!now.sync!.sending) {
         const ops = changes(host.get(), now).slice(0, BATCH)
         // Written down before it is sent: if the answer never comes, we know what we sent.
         if (ops.length) {
           const sending = { op: crypto.randomUUID(), ops }
           ifUnchanged(id, now, (data, mode) => ({
             ...data,
-            modes: data.modes.map((m) => (m === mode ? { ...m, share: { ...m.share!, sending } } : m)),
+            modes: data.modes.map((m) => (m === mode ? { ...m, sync: { ...m.sync!, sending } } : m)),
           }))
         }
       }
       const mode = find(id)
       if (!mode) return
-      const { base, sending, token } = mode.share!
+      const { base, sending, link } = mode.sync!
 
-      const fetchState = (withChanges: boolean) =>
-        syncCalendar(id, base.rev, (withChanges && sending?.op) || null, (withChanges && sending?.ops) || [])
+      const fetchState = (withChanges: boolean) => {
+        const batch = withChanges && sending ? sending : { op: null, ops: [] }
+        return link
+          ? syncLink(link.token, id, base.rev, batch.op, batch.ops)
+          : syncCalendar(id, base.rev, batch.op, batch.ops)
+      }
       let refused: unknown
       const state = await fetchState(true).catch((error: unknown) => {
         if (!sending || !(error instanceof ServerError) || error.offline) throw error
@@ -101,31 +148,112 @@ export function startSync(host: Host) {
       })
 
       if (!state.access) {
-        const joined = await joinLink(token)
-        if (joined?.calendar === id) continue
-        return loseAccess(id)
+        if (link) {
+          if (!rejoined && (await joinLink(link.token))?.link === id) {
+            rejoined = true
+            continue
+          }
+          return lose(id)
+        }
+        // Not ours to use any more. What is on this device stays as it is.
+        if (!state.deleted) throw new ServerError('This account can’t use cloud sync any more', false)
+        // Being brought back by the account's worker.
+        if (host.get().removals[id] !== undefined) return
+        return lose(id)
       }
       if (refused) {
         ifUnchanged(id, mode, (data, mode) => {
-          const { sending: _, ...share } = mode.share!
-          return integrate(data, { ...mode, share }, [], state).data
+          const { sending: _, ...sync } = mode.sync!
+          return integrate(data, { ...mode, sync }, [], state).data
         })
         throw refused
       }
       receive(id, mode, state)
       const after = find(id)
-      if (!after || (!after.share!.sending && !changes(host.get(), after).length)) return
+      if (!after || (!after.sync!.sending && !changes(host.get(), after).length)) return
     }
   }
 
-  function follow(id: string) {
+  // ---- Our own modes as a whole ----
+
+  /** Deletes, creates and picks up calendars until the account and this device have the same. */
+  async function catchUpAccount({ id: user }: Account) {
+    host.change((data) => disconnect(data, user))
+    for (;;) {
+      for (const [id, gone] of Object.entries(host.get().removals)) {
+        await deleteCalendar(id, gone)
+        host.change((data) => {
+          const { [id]: now, ...removals } = data.removals
+          return now === gone ? { ...data, removals } : data
+        })
+      }
+
+      const list = await listCalendars()
+      if (!list.allowed) throw new ServerError('This account can’t use cloud sync', false)
+      const known = () => new Set(host.get().modes.map((m) => m.sync?.id))
+      const unknown = list.calendars.filter(
+        (c) => !c.deleted && !known().has(c.id) && host.get().removals[c.id] === undefined,
+      )
+      if (unknown.length) {
+        const answers = await Promise.all(unknown.map((c) => syncCalendar(c.id, 0, null, [])))
+        const calendars = unknown.flatMap(({ id, key }, i): Remote[] => {
+          const state = answers[i]!
+          return state.access ? [{ id, key, state }] : []
+        })
+        const news = calendars.some(({ state }) => state.events.length)
+        if (news && host.get().modes.some((m) => !m.sync)) host.onConnect()
+        let result: ReturnType<typeof connect> | undefined
+        host.change((data) => (result = connect(data, user, calendars)).data)
+        if (result!.renamed.size) host.onRenamed(result!.renamed)
+        if (result!.both) {
+          const [events, were] = result!.both === 1 ? ['1 event', 'was'] : [`${result!.both} events`, 'were']
+          host.onNotice(`${events} ${were} different on this device. Both versions are here now.`)
+        }
+      }
+
+      const deleted = new Set(list.calendars.flatMap((c) => (c.deleted ? [c.key] : [])))
+      let fresh: ReturnType<typeof renew> | undefined
+      host.change((data) => (fresh = renew(data, deleted)).data)
+      if (fresh!.renamed.size) host.onRenamed(fresh!.renamed)
+
+      const local = host.get().modes.filter((m) => !m.sync)
+      if (!local.length) {
+        for (const { id, rev, deleted } of list.calendars) {
+          const mode = find(id)
+          if (mode && (deleted || rev > mode.sync!.base.rev)) workers.get(id)?.request()
+        }
+        return
+      }
+      // One after another, so that the modes have the same order everywhere.
+      let count = list.calendars.length
+      for (const mode of local) {
+        const id = crypto.randomUUID()
+        const { ops, done } = upload(host.get(), mode, user, id)
+        const rev = await createCalendar(id, count++, mode, ops)
+        if (rev === null) break // another device was faster, so look again
+        host.change((data) =>
+          data.modes.some((m) => m.id === mode.id)
+            ? done(data, rev)
+            : { ...data, removals: { ...data.removals, [id]: true } }, // deleted here in the meantime
+        )
+      }
+    }
+  }
+
+  // ---- When to do it ----
+
+  function work(
+    id: string,
+    job: () => Promise<void>,
+    subscribe?: (request: () => void, onLive: (live: boolean) => void) => () => void,
+  ): Worker {
     let stopped = false
     let running = false
     let again = false
     let failures = 0
     let live = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    let unlisten: (() => void) | undefined
+    let unsubscribe: (() => void) | undefined
 
     const request = (delay = 0) => {
       clearTimeout(timer)
@@ -133,71 +261,108 @@ export function startSync(host: Host) {
     }
 
     async function run() {
+      timer = undefined
       if (running) {
         again = true
         return
       }
       running = true
       again = false
+      const busy = setTimeout(() => stopped || host.onStatus(id, { state: 'busy' }), BUSY_AFTER)
       try {
-        await exclusively(`calendar.sync.${id}`, () => catchUp(id))
+        await exclusively(`calendar.sync.${id}`, job)
         failures = 0
         if (stopped) return
         host.onStatus(id, { state: 'ok' })
-        unlisten ??= listen(
-          id,
-          (rev) => {
-            const known = find(id)?.share!.base.rev ?? 0
-            if (rev === undefined || rev > known) request()
-          },
-          (isLive) => {
-            live = isLive
-            // Whatever happened before we were listening has to be fetched.
-            if (live) request()
-          },
-        )
+        unsubscribe ??= subscribe?.(request, (isLive) => {
+          live = isLive
+          // Whatever happened before we were listening has to be fetched.
+          if (live) request()
+        })
       } catch (error) {
         if (stopped) return
         const offline = !(error instanceof ServerError) || error.offline
         host.onStatus(id, offline ? { state: 'offline' } : { state: 'problem', message: error.message })
         if (!again) request(offline ? Math.min(POLL, 2000 * 2 ** failures++) : POLL)
       } finally {
+        clearTimeout(busy)
         running = false
       }
       if (again) request()
     }
 
     const poll = setInterval(() => {
-      if (!live && document.visibilityState === 'visible') request()
+      if (subscribe && !live && document.visibilityState === 'visible') request()
     }, POLL)
 
-    calendars.set(id, {
+    const worker = {
       request,
       stop() {
         stopped = true
+        // Something was just changed: do not leave it behind.
+        if (timer && !running && unsent(id)) job().catch(() => {})
         clearTimeout(timer)
         clearInterval(poll)
-        unlisten?.()
-        calendars.delete(id)
+        unsubscribe?.()
+        workers.delete(id)
         host.onStatus(id, null)
       },
-    })
-    request()
+    }
+    workers.set(id, worker)
+    return worker
+  }
+
+  if (account) {
+    work(ACCOUNT, () => catchUpAccount(account), (request, onLive) =>
+      listenToAccount(
+        account,
+        (calendar, rev) => {
+          const mode = find(calendar)
+          if (!mode) request()
+          else if (rev > mode.sync!.base.rev) workers.get(calendar)?.request()
+        },
+        onLive,
+      ),
+    ).request()
   }
 
   /** To be called with every version of the data. */
   function update(data: CalendarData) {
-    const shared = new Map(data.modes.flatMap((m) => (m.share ? [[m.share.id, m]] : [])))
-    for (const [id, calendar] of [...calendars]) if (!shared.has(id)) calendar.stop()
-    for (const [id, mode] of shared) {
-      const calendar = calendars.get(id)
-      if (!calendar) follow(id)
-      else if (!mode.share!.sending && changes(data, mode).length) calendar.request(150)
+    const synced = new Map(
+      data.modes.flatMap((m) => (m.sync && (m.sync.link || isOwn(m)) ? [[m.sync.id, m] as const] : [])),
+    )
+    for (const [id, worker] of [...workers]) if (id !== ACCOUNT && !synced.has(id)) worker.stop()
+    for (const [id, mode] of synced) {
+      const worker = workers.get(id)
+      const waiting = !mode.sync!.sending && changes(data, mode).length > 0
+      if (worker) {
+        if (waiting) worker.request(150)
+      } else if (mode.sync!.link) {
+        work(id, () => catchUp(id), (request, onLive) =>
+          listenToLink(
+            id,
+            (rev) => {
+              if (rev === undefined || rev > (find(id)?.sync!.base.rev ?? 0)) request()
+            },
+            onLive,
+          ),
+        ).request()
+      } else {
+        // The account's worker says when there is something to fetch.
+        const own = work(id, () => catchUp(id))
+        if (waiting || mode.sync!.sending) own.request()
+      }
+    }
+    if (account && (data.modes.some((m) => !m.sync) || Object.keys(data.removals).length)) {
+      workers.get(ACCOUNT)!.request(150)
     }
   }
 
   const wake = () => {
-    if (document.visibilityState === 'visible') for (const calendar of calendars.values()) calendar.request()
+    if (document.visibilityState !== 'visible') return
+    for (const [id, worker] of workers) {
+      if (id === ACCOUNT || find(id)?.sync!.link || unsent(id)) worker.request()
+    }
   }
   document.addEventListener('visibilitychange', wake)
   window.addEventListener('online', wake)
@@ -207,7 +372,7 @@ export function startSync(host: Host) {
     stop() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
-      for (const calendar of [...calendars.values()]) calendar.stop()
+      for (const worker of [...workers.values()]) worker.stop()
     },
   }
 }

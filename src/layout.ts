@@ -34,8 +34,8 @@ export function layoutWeek(events: CalendarEvent[], weekStart: Day): Segment[] {
       column,
       span,
       lane,
-      startsHere: from === event.start,
-      endsHere: to === event.end,
+      startsHere: from === event.start && event.cut !== 'start' && event.cut !== 'both',
+      endsHere: to === event.end && event.cut !== 'end' && event.cut !== 'both',
     })
   }
   return segments

@@ -12,10 +12,12 @@ interface Props {
   onCustomColors: (colors: string[]) => void
   onImport: (file: File) => void
   onExport: () => void
+  /** Leads to signing in. Absent when signed in already, or without a server. */
+  onSync?: () => void
   onClose: () => void
 }
 
-export function Settings({ settings, fixed, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
+export function Settings({ settings, fixed, onPalette, onCustomColors, onImport, onExport, onSync, onClose }: Props) {
   const file = useRef<HTMLInputElement>(null)
 
   return (
@@ -52,6 +54,13 @@ export function Settings({ settings, fixed, onPalette, onCustomColors, onImport,
                 />
               </label>
             ))}
+          </div>
+        )}
+        {onSync && (
+          <div className="actions">
+            <button type="button" className="text-button" onClick={onSync}>
+              Cloud sync
+            </button>
           </div>
         )}
         <div className="actions">

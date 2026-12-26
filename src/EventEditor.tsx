@@ -3,13 +3,23 @@ import { HexInput } from './HexInput'
 import { NoteInput } from './NoteInput'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { canEdit, moveToMode, resolveColor, type CalendarEvent, type Mode } from './data'
+import {
+  clampDay,
+  daysOf,
+  hasNotes,
+  isShared,
+  moveToMode,
+  resolveColor,
+  takes,
+  type CalendarEvent,
+  type Mode,
+} from './data'
 import { formatDay, parseDay } from './dates'
 
 interface Props {
   draft: CalendarEvent
   isNew: boolean
-  /** Its mode only allows viewing. */
+  /** Its mode only allows viewing, or it reaches beyond the days that are shared. */
   readOnly: boolean
   /** The mode it is saved in, or null if it is new and the current view does not tell. */
   savedIn: string | null
@@ -22,6 +32,9 @@ interface Props {
 }
 
 export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, onDraft, onSave, onCancel, onDelete }: Props) {
+  const mode = modes.find((m) => m.id === draft.mode)
+  const days = mode ? daysOf(mode) : null
+
   // Raw text, because date inputs report half-typed values such as year 0002.
   const [start, setStart] = useState(formatDay(draft.start))
   const [end, setEnd] = useState(formatDay(draft.end))
@@ -31,7 +44,9 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
     setEnd(nextEnd)
     const from = parseDay(nextStart)
     const to = parseDay(nextEnd)
-    if (from !== null && to !== null) onDraft({ ...draft, start: from, end: Math.max(from, to) })
+    if (from === null || to === null) return
+    const first = clampDay(from, days)
+    onDraft({ ...draft, start: first, end: Math.max(first, clampDay(to, days)) })
   }
 
   // Once a field is left, show the dates that will actually be saved.
@@ -45,8 +60,8 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
     onDraft(moveToMode(draft, find(draft.mode), find(id)))
   }
 
-  const mode = modes.find((m) => m.id === draft.mode)
-  const choices = readOnly ? modes.filter((m) => m === mode) : modes.filter(canEdit)
+  // A mode that would not take the event as it is, note and all, is no choice.
+  const choices = modes.filter((m) => m === mode || (!readOnly && takes(m, draft)))
   const isBlank = !draft.title.trim() && !draft.note?.trim()
 
   return (
@@ -70,18 +85,21 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
           className="title-input"
           aria-label="Title"
           placeholder="Title"
+          maxLength={300}
           autoFocus={!readOnly}
           readOnly={readOnly}
           autoComplete="off"
           value={draft.title}
           onChange={(e) => onDraft({ ...draft, title: e.target.value })}
         />
-        <NoteInput
-          value={draft.note ?? ''}
-          onChange={(note) => onDraft({ ...draft, note })}
-          readOnly={readOnly}
-          onSubmit={readOnly ? onCancel : onSave}
-        />
+        {mode && hasNotes(mode) && (
+          <NoteInput
+            value={draft.note ?? ''}
+            onChange={(note) => onDraft({ ...draft, note })}
+            readOnly={readOnly}
+            onSubmit={readOnly ? onCancel : onSave}
+          />
+        )}
         <div className="rows">
           <label className="row">
             <span>Starts</span>
@@ -89,7 +107,8 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
               type="date"
               value={start}
               disabled={readOnly}
-              max="9999-12-31"
+              min={days ? formatDay(days.first) : undefined}
+              max={days ? formatDay(days.last) : '9999-12-31'}
               onChange={(e) => changeDates(e.target.value, end)}
               onBlur={settleDates}
             />
@@ -101,7 +120,7 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
               value={end}
               disabled={readOnly}
               min={start}
-              max="9999-12-31"
+              max={days ? formatDay(days.last) : '9999-12-31'}
               onChange={(e) => changeDates(start, e.target.value)}
               onBlur={settleDates}
             />
@@ -117,8 +136,9 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
               />
             </label>
           )}
-          {mode?.share && !readOnly && draft.mode !== savedIn && (
-            <p className="hint">Everyone in {mode.name} will see this event.</p>
+          {draft.cut && <p className="hint">It goes on beyond the shared dates, so it can’t be changed here.</p>}
+          {mode && isShared(mode) && !readOnly && draft.mode !== savedIn && (
+            <p className="hint">{mode.name} is shared, so others can see this event.</p>
           )}
           {!readOnly && (
             <div className="row">

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarGrid, type GridHandle } from './CalendarGrid'
+import { CloudIcon, CloudMenu, LABELS } from './CloudMenu'
 import { EventEditor } from './EventEditor'
-import { JoinMenu } from './JoinMenu'
 import { ModeMenu, ShareIcon } from './ModeMenu'
 import { Chevron } from './Pick'
 import { Settings } from './Settings'
@@ -11,8 +11,12 @@ import {
   ALL,
   ME,
   canEdit,
+  canEditEvent,
+  clampDay,
+  daysOf,
   deserialize,
   isMine,
+  isShared,
   mergeContent,
   mergeFile,
   moveToMode,
@@ -23,24 +27,17 @@ import {
   sameContent,
   serialize,
   settle,
+  takesAll,
   type CalendarData,
   type CalendarEvent,
   type Mode,
-  type Share,
 } from './data'
-import { firstOfMonth, formatDay, monthLabel, monthOf, today as getToday, type Day } from './dates'
+import { firstOfMonth, formatDay, monthLabel, monthOf, rangeLabel, today as getToday, type Day } from './dates'
 import { insertEvent } from './layout'
-import { beginShare, changes, endShare, removeMode } from './merge'
-import {
-  canShare,
-  createCalendar,
-  deleteCalendar,
-  leaveCalendar,
-  tokenIn,
-  type Invitation,
-} from './server'
-import { load, loadIfChanged, loadView, save, saveView, watch } from './storage'
-import { startSync, type Status } from './sync'
+import { changes, deleteMode as withoutMode, removeMode } from './merge'
+import { canSignIn, finishSignIn, getAccount, hasServer, leaveLink, signOut, watchAccount } from './server'
+import { keepBeforeSync, loadView, saveView, visited, type Store } from './storage'
+import { ACCOUNT, startSync, type Status } from './sync'
 
 interface Notice {
   text: string
@@ -49,25 +46,44 @@ interface Notice {
 
 type Change = (data: CalendarData) => CalendarData
 
-/** Takes a share link out of the address bar, so that it does not stay in the history. */
-function takeLink(): string | null {
-  const token = canShare ? tokenIn(location.hash) : null
-  if (token) history.replaceState(null, '', location.pathname + location.search)
-  return token
+/** While looking at a calendar that somebody shared, without having added it. */
+export interface Visit {
+  /** Adds it to our own modes. Absent if it is our own calendar, seen the way others see it. */
+  onAdd?: () => void
+  /** Back to our own calendar. */
+  onClose: () => void
+  /** It is not there any more. */
+  onEnd: (text: string) => void
 }
-const openedLink = takeLink()
 
-export function App() {
-  const [data, setData] = useState(load)
-  const [view, setView] = useState(loadView)
+function hintFor(visit: Visit, mode: Mode): string {
+  if (!visit.onAdd) return 'This is how others see it'
+  const days = daysOf(mode)
+  return days ? `Shared · ${rangeLabel(days.first, days.last)}` : 'Shared with you'
+}
+
+interface Props {
+  store: Store
+  visit?: Visit
+  /** A share link was pasted. */
+  onLink?: (token: string) => void
+}
+
+export function App({ store, visit, onLink }: Props) {
+  const [data, setData] = useState(store.load)
+  const [view, setView] = useState(() => {
+    const id = visit && visited(data)?.id
+    return id ? { current: id, last: id } : loadView()
+  })
   const [today, setToday] = useState(getToday)
   const [month, setMonth] = useState(() => monthOf(getToday()))
   const [editor, setEditor] = useState<{ draft: CalendarEvent; original: CalendarEvent | null } | null>(null)
   const [modesOpen, setModesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
-  const [joining, setJoining] = useState(openedLink)
+  const [cloudOpen, setCloudOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [account, setAccount] = useState(visit || !canSignIn ? null : getAccount)
   const [statuses, setStatuses] = useState<Record<string, Status>>({})
 
   const grid = useRef<GridHandle>(null)
@@ -79,10 +95,25 @@ export function App() {
   const current = view.current === ALL ? null : modeById(view.current)
   /** Where new events go, and whose palette the footer shows. */
   const last = modeById(view.last)
-  const home = current ?? (canEdit(last) ? last : modeById(ME))
+  const home = current ?? (takesAll(last) ? last : modeById(ME))
   const colors = paletteColors(home)
   const accent = colors[home.activeSlot]!
-  const status = current?.share && statuses[current.share.id]
+  const status = current?.sync?.link && statuses[current.sync.id]
+
+  // Our own modes on the server. Signed out, they are only kept here.
+  const synced = data.modes.filter((m) => m.sync?.account)
+  const unsent = () => synced.reduce((sum, m) => sum + changes(data, m).length, 0)
+  function cloudStatus(): Status | null {
+    if (visit || (!account && !synced.length)) return null
+    if (!account) return { state: 'problem', message: 'You are signed out' }
+    const all = [statuses[ACCOUNT] ?? { state: 'busy' as const }, ...synced.flatMap((m) => statuses[m.sync!.id] ?? [])]
+    for (const state of ['problem', 'offline', 'busy'] as const) {
+      const found = all.find((s) => s.state === state)
+      if (found) return found
+    }
+    return { state: 'ok' }
+  }
+  const cloud = cloudStatus()
 
   // An event being edited stays in sight even after picking another mode for it.
   const shownMode = current?.id
@@ -100,54 +131,79 @@ export function App() {
    * and what went wrong while saving.
    */
   const commit = useCallback((change: Change) => {
-    const from = loadIfChanged() ?? newest.current
+    const from = store.loadIfChanged() ?? newest.current
     const to = change(from)
     newest.current = to
     setData(to)
-    const problem = save(to)
+    const problem = store.save(to)
     if (problem) setNotice({ text: problem })
     return { from, to, problem }
-  }, [])
+  }, [store])
 
   useEffect(() => void commit((data) => data), [commit])
 
-  useEffect(() => saveView(view), [view])
+  const visiting = !!visit
+  useEffect(() => {
+    if (!visiting) saveView(view)
+  }, [visiting, view])
 
   useEffect(
     () =>
-      watch((data) => {
+      store.watch((data) => {
         newest.current = data
         setData(data)
       }),
-    [],
+    [store],
   )
 
-  // Does nothing, and contacts nobody, while no mode is shared.
+  const accountId = account?.id
+  useEffect(() => {
+    if (visiting || !canSignIn) return
+    return watchAccount(setAccount)
+  }, [visiting, accountId])
+
+  // Back from Google.
+  useEffect(() => {
+    if (visiting) return
+    void finishSignIn().then((problem) => {
+      if (problem) setNotice({ text: problem })
+      else setAccount(getAccount())
+    })
+  }, [visiting])
+
+  const ending = useRef(visit?.onEnd)
+  ending.current = visit?.onEnd
+
+  // Does nothing, and contacts nobody, unless we are signed in or have a mode from a link.
   const sync = useRef<ReturnType<typeof startSync>>(null)
   useEffect(() => {
-    if (!canShare) return
-    const running = startSync({
-      get: () => newest.current,
-      change: commit,
-      onStatus: (id, status) =>
-        setStatuses(({ [id]: _, ...others }) => (status ? { ...others, [id]: status } : others)),
-      onLost: (events) => setNotice(lostNotice(events)),
-      onEnd: (text) => setNotice({ text }),
-    })
+    if (!hasServer) return
+    const running = startSync(
+      {
+        get: () => newest.current,
+        change: commit,
+        onStatus: (id, status) =>
+          setStatuses(({ [id]: _, ...others }) => (status ? { ...others, [id]: status } : others)),
+        onLost: (events) => setNotice(lostNotice(events)),
+        onNotice: (text) => {
+          if (ending.current && !visited(newest.current)) ending.current(text)
+          else setNotice({ text })
+        },
+        onConnect: () => keepBeforeSync(newest.current),
+        onRenamed: (renamed) =>
+          setView(({ current, last }) => ({
+            current: renamed.get(current) ?? current,
+            last: renamed.get(last) ?? last,
+          })),
+      },
+      accountId === undefined ? null : getAccount(),
+    )
     sync.current = running
+    running.update(newest.current)
     return () => running.stop()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- lostNotice only uses commit
-  }, [commit])
+  }, [commit, accountId])
   useEffect(() => sync.current?.update(data), [data])
-
-  useEffect(() => {
-    const onHash = () => {
-      const token = takeLink()
-      if (token) openLink(token)
-    }
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
-  }, [])
 
   // Keep the today marker right when the page stays open overnight.
   useEffect(() => {
@@ -191,7 +247,7 @@ export function App() {
       })
       setNotice(null)
     }
-    return { text: `${title} deleted by someone else`, action: { label: 'Restore', run } }
+    return { text: `${title} deleted in the meantime`, action: { label: 'Restore', run } }
   }
 
   const patchMode = (id: string, patch: (mode: Mode) => Partial<Mode>): Change => (data) => ({
@@ -201,9 +257,12 @@ export function App() {
   const updateMode = (patch: Partial<Mode>) => update(patchMode(home.id, () => patch))
 
   function selectMode(id: string) {
-    // New events made in All need a mode that takes them.
-    setView({ current: id, last: id === ALL || !canEdit(modeById(id)) ? home.id : id })
+    // New events made in All need a mode that takes them, whatever their day.
+    const mode = id === ALL ? null : modeById(id)
+    setView({ current: id, last: mode && takesAll(mode) ? id : view.last })
     setModesOpen(false)
+    const days = mode && daysOf(mode)
+    if (days) grid.current!.reveal(days.first, days.last)
   }
 
   function saveMode({ id, name, color, ...rest }: Mode) {
@@ -216,25 +275,17 @@ export function App() {
     }
   }
 
-  async function deleteMode(mode: Mode, moveTo: string | null) {
+  function deleteMode(mode: Mode, moveTo: string | null) {
     setModesOpen(false)
-    if (mode.share) {
-      try {
-        await stopSharing(mode)
-      } catch {
-        setNotice({ text: `${mode.name} is shared, so deleting it needs a connection` })
-        return
-      }
-    }
     updateWithUndo(
       `${mode.name} deleted`,
       (data) => {
         const from = data.modes.find((m) => m.id === mode.id)
         const to = data.modes.find((m) => m.id === moveTo)
-        const { modes, events } = removeMode(data, mode.id)
-        if (!from || !to) return { modes, events }
+        const rest = withoutMode(data, mode.id)
+        if (!from || !to) return rest
         const move = (e: CalendarEvent) => settle(moveToMode(e, from, to), from, to)
-        return { modes, events: data.events.map((e) => (e.mode === mode.id ? move(e) : e)) }
+        return { ...rest, events: data.events.map((e) => (e.mode === mode.id ? move(e) : e)) }
       },
       () => setView(view),
     )
@@ -243,31 +294,12 @@ export function App() {
     if (home.id === mode.id) setView({ current: current ? next : ALL, last: next })
   }
 
-  // ---- Sharing ----
-
-  async function startSharing(mode: Mode) {
-    const { id: calendar, token } = await createCalendar(mode.name, mode)
-    update((data) => {
-      const now = data.modes.find((m) => m.id === mode.id)
-      return now && !now.share ? beginShare(data, now, calendar, token) : data
-    })
-    return { calendar, token }
-  }
-
-  /** The mode stays, as a personal one. */
-  async function stopSharing(mode: Mode) {
-    await deleteCalendar(mode.share!.id)
-    commit((data) => {
-      const now = data.modes.find((m) => m.share?.id === mode.share!.id)
-      return now ? endShare(data, now) : data
-    })
-  }
-
+  /** Removes a mode that came with a link. */
   function leave(mode: Mode) {
     setModesOpen(false)
     setShareOpen(false)
     // If this does not get through, the calendar is gone from this device all the same.
-    leaveCalendar(mode.share!.id).catch(() => {})
+    leaveLink(mode.sync!.link!.token, mode.sync!.id).catch(() => {})
     updateWithUndo(
       `${mode.name} removed`,
       (data) => removeMode(data, mode.id),
@@ -275,35 +307,11 @@ export function App() {
     )
   }
 
-  function openLink(token: string) {
-    setModesOpen(false)
-    setShareOpen(false)
-    setSettingsOpen(false)
-    setEditor(null)
-    setJoining(token)
-  }
-
-  function joined({ calendar, name, role }: Invitation) {
-    const token = joining!
-    setJoining(null)
-    const palette = { palette: 'Lavender' as const, customColors: [...paletteColors(home)] }
-    const id = newId()
-    const { to } = update((data) => {
-      const known = data.modes.find((m) => m.share?.id === calendar)
-      if (known) {
-        // A second link to the same calendar: keep the one that allows more.
-        const better = role === 'owner' || (role === 'editor' && known.share!.role === 'viewer')
-        if (!better) return data
-        return patchMode(known.id, (m) => ({ share: { ...m.share!, token, role, saved: true } }))(data)
-      }
-      const used = new Set(data.modes.map((m) => m.color))
-      const color = colors.find((c) => !used.has(c)) ?? colors[data.modes.length % colors.length]!
-      const base = { rev: 0, name, ...palette, events: [] }
-      const share: Share = { id: calendar, role, token, base, saved: true }
-      return { ...data, modes: [...data.modes, { id, name, color, ...palette, activeSlot: 0, share }] }
-    })
-    const mode = to.modes.find((m) => m.share?.id === calendar)!
-    setView({ current: mode.id, last: canEdit(mode) ? mode.id : home.id })
+  async function leaveAccount() {
+    setCloudOpen(false)
+    await signOut()
+    setAccount(null)
+    setNotice({ text: 'Signed out. Everything stays on this device.' })
   }
 
   const draftFor = (start: Day, end: Day): CalendarEvent => ({
@@ -316,7 +324,7 @@ export function App() {
   })
 
   function addEvent() {
-    const day = monthOf(today) === month ? today : firstOfMonth(month)
+    const day = clampDay(monthOf(today) === month ? today : firstOfMonth(month), daysOf(home))
     grid.current!.reveal(day, day)
     setEditor({ draft: draftFor(day, day), original: null })
   }
@@ -406,17 +414,24 @@ export function App() {
     <main className="calendar">
       <header>
         <h1 aria-live="polite">{monthLabel(month)}</h1>
-        <button
-          type="button"
-          className="text-button mode-button"
-          aria-label={`Mode: ${current?.name ?? 'All'}`}
-          aria-haspopup="dialog"
-          onClick={() => setModesOpen(true)}
-        >
-          <i className="dot" style={{ background: current?.color }} />
-          <span>{current?.name ?? 'All'}</span>
-          <Chevron />
-        </button>
+        {visit ? (
+          <div className="text-button mode-button">
+            <i className="dot" style={{ background: current?.color }} />
+            <span>{current?.name}</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="text-button mode-button"
+            aria-label={`Mode: ${current?.name ?? 'All'}`}
+            aria-haspopup="dialog"
+            onClick={() => setModesOpen(true)}
+          >
+            <i className="dot" style={{ background: current?.color }} />
+            <span>{current?.name ?? 'All'}</span>
+            <Chevron />
+          </button>
+        )}
         <nav aria-label="Month">
           <button type="button" className="icon-button" aria-label="Previous month" onClick={() => grid.current!.step(-1)}>
             <svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5" /></svg>
@@ -428,7 +443,7 @@ export function App() {
             <svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" /></svg>
           </button>
         </nav>
-        {canShare && (
+        {!visit && (account || current?.sync?.link) && (
           <button
             type="button"
             className="icon-button share-button"
@@ -436,7 +451,7 @@ export function App() {
             aria-haspopup="dialog"
             title={current ? undefined : 'Choose one mode to share it'}
             disabled={!current}
-            data-shared={!!current?.share || undefined}
+            data-shared={(current && isShared(current)) || undefined}
             data-behind={(status && status.state !== 'ok') || undefined}
             onClick={() => setShareOpen(true)}
           >
@@ -465,7 +480,9 @@ export function App() {
         events={events}
         inView={inView}
         colorOf={(e) => resolveColor(e.color, paletteColors(modeById(e.mode)))}
-        canEdit={(event) => canEdit(event ? modeById(event.mode) : home)}
+        canEdit={(event) => (event ? canEditEvent(event, modeById(event.mode)) : canEdit(home))}
+        days={current && daysOf(current)}
+        limits={(event) => daysOf(event ? modeById(event.mode) : home)}
         draftFor={draftFor}
         onMonth={setMonth}
         onCreate={(draft) => setEditor({ draft, original: null })}
@@ -489,28 +506,50 @@ export function App() {
           ))}
         </div>
         <div className="notice" role="status">
-          {notice?.text}
+          {notice?.text ?? (visit && current && hintFor(visit, current))}
           {notice?.action && (
             <button type="button" className="text-button strong" onClick={notice.action.run}>
               {notice.action.label}
             </button>
           )}
-        </div>
-        <button type="button" className="text-button palette-button" onClick={() => setSettingsOpen(true)}>
-          {current ? (
-            `${home.palette} palette`
-          ) : (
-            // In All, this is the mode that new events go to.
-            <>
-              <span className="home-name">{home.name}</span> · {home.palette}
-            </>
+          {!notice && visit?.onAdd && (
+            <button type="button" className="text-button strong" onClick={visit.onAdd}>
+              Add to my modes
+            </button>
           )}
-          <svg viewBox="0 0 16 16" aria-hidden>
-            <path d="M2 5h6m4 0h2M2 11h2m4 0h6" />
-            <circle cx="10" cy="5" r="2" />
-            <circle cx="6" cy="11" r="2" />
-          </svg>
-        </button>
+        </div>
+        {cloud && (
+          <button
+            type="button"
+            className="icon-button cloud-button"
+            aria-label={`Cloud sync: ${LABELS[cloud.state]}`}
+            aria-haspopup="dialog"
+            onClick={() => setCloudOpen(true)}
+          >
+            <CloudIcon state={cloud.state} />
+          </button>
+        )}
+        {visit ? (
+          <button type="button" className="text-button palette-button" onClick={visit.onClose}>
+            My calendar
+          </button>
+        ) : (
+          <button type="button" className="text-button palette-button" onClick={() => setSettingsOpen(true)}>
+            {current ? (
+              `${home.palette} palette`
+            ) : (
+              // In All, this is the mode that new events go to.
+              <>
+                <span className="home-name">{home.name}</span> · {home.palette}
+              </>
+            )}
+            <svg viewBox="0 0 16 16" aria-hidden>
+              <path d="M2 5h6m4 0h2M2 11h2m4 0h6" />
+              <circle cx="10" cy="5" r="2" />
+              <circle cx="6" cy="11" r="2" />
+            </svg>
+          </button>
+        )}
       </footer>
 
       {editor && (
@@ -518,9 +557,9 @@ export function App() {
           key={editor.draft.id}
           draft={editor.draft}
           isNew={!editor.original}
-          readOnly={!!editor.original && !canEdit(modeById(editor.original.mode))}
+          readOnly={!!editor.original && !canEditEvent(editor.original, modeById(editor.original.mode))}
           savedIn={editor.original?.mode ?? current?.id ?? null}
-          modes={data.modes}
+          modes={visit ? data.modes.filter((m) => m === current) : data.modes}
           colors={paletteColors(modeById(editor.draft.mode))}
           onDraft={(draft) => setEditor({ ...editor, draft })}
           onSave={saveEditor}
@@ -539,7 +578,7 @@ export function App() {
           onSave={saveMode}
           onDelete={deleteMode}
           onLeave={leave}
-          onLink={openLink}
+          onLink={(token) => onLink?.(token)}
           onClose={() => setModesOpen(false)}
         />
       )}
@@ -547,27 +586,19 @@ export function App() {
         <ShareMenu
           mode={current}
           status={status}
-          unsent={current.share ? changes(data, current).length : 0}
-          onStart={() => startSharing(current)}
-          onStop={async () => {
-            await stopSharing(current)
-            setShareOpen(false)
-            setNotice({ text: `${current.name} is no longer shared` })
-          }}
+          unsent={current.sync?.link ? changes(data, current).length : 0}
+          suggested={{ first: firstOfMonth(month), last: firstOfMonth(month + 1) - 1 }}
           onLeave={() => leave(current)}
-          onRecovery={(patch) =>
-            commit(patchMode(current.id, (m) => (m.share ? { share: { ...m.share, ...patch } } : {})))
-          }
           onClose={() => setShareOpen(false)}
         />
       )}
-      {joining && (
-        <JoinMenu
-          key={joining}
-          token={joining}
-          roleIn={(calendar) => data.modes.find((m) => m.share?.id === calendar)?.share!.role}
-          onJoin={joined}
-          onClose={() => setJoining(null)}
+      {cloudOpen && (
+        <CloudMenu
+          account={account}
+          status={cloud}
+          unsent={unsent()}
+          onSignOut={leaveAccount}
+          onClose={() => setCloudOpen(false)}
         />
       )}
       {settingsOpen && (
@@ -578,6 +609,14 @@ export function App() {
           onCustomColors={(customColors) => updateMode({ customColors })}
           onImport={importFile}
           onExport={exportFile}
+          onSync={
+            canSignIn && !cloud
+              ? () => {
+                  setSettingsOpen(false)
+                  setCloudOpen(true)
+                }
+              : undefined
+          }
           onClose={() => setSettingsOpen(false)}
         />
       )}

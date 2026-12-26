@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { buildAxis, weekIndexOf, weekStartAt, type Axis, type Metrics } from './axis'
 import { inkFor } from './colors'
-import type { CalendarEvent } from './data'
+import { clampDay, type CalendarEvent, type Days } from './data'
 import {
   dayOfMonth,
   firstOfMonth,
@@ -58,6 +58,10 @@ interface Props {
   colorOf: (event: CalendarEvent) => string
   /** Whether an event may be dragged; without one, whether new events can be made. */
   canEdit: (event?: CalendarEvent) => boolean
+  /** The days that are shared with us, if that is not all. The others are only drawn. */
+  days: Days | null
+  /** The days an event has to stay within; without one, a new event. */
+  limits: (event?: CalendarEvent) => Days | null
   /** Builds the event shown while a new range is being dragged. */
   draftFor: (start: Day, end: Day) => CalendarEvent
   onMonth: (month: Month) => void
@@ -197,7 +201,8 @@ export function CalendarGrid(props: Props) {
     if (!axis) return
     const el = scroller.current!
     if (!anchor.current) {
-      showMonth(axis, monthOf(today), false, today)
+      const day = clampDay(today, props.days)
+      showMonth(axis, monthOf(day), false, day)
       return
     }
     const { index, offset } = anchor.current
@@ -254,7 +259,9 @@ export function CalendarGrid(props: Props) {
       return weekStartAt(live.current.axis!.indexAt(contentY())) + Math.min(6, Math.max(0, column))
     }
 
+    const limits = props.limits(source)
     const origin = pointedDay()
+    if (grip === 'create' && clampDay(origin, limits) !== origin) return
     const event = source ?? props.draftFor(origin, origin)
 
     // Reordering compares the pointer with the week as it looked at the start.
@@ -310,7 +317,8 @@ export function CalendarGrid(props: Props) {
         return
       }
 
-      const day = pointedDay()
+      const pointed = pointedDay()
+      const day = grip === 'bar' ? pointed : clampDay(pointed, limits)
       const key = `day ${day}`
       if (key === lastKey) return
       lastKey = key
@@ -318,7 +326,9 @@ export function CalendarGrid(props: Props) {
         created = { ...event, start: Math.min(origin, day), end: Math.max(origin, day) }
         show('create', (events) => insertEvent(events, created, live.current.props.inView))
       } else if (grip === 'bar') {
-        const by = day - origin
+        const by = !limits
+          ? day - origin
+          : Math.min(limits.last - event.end, Math.max(limits.first - event.start, day - origin))
         show('move', by ? replace({ ...event, start: event.start + by, end: event.end + by }) : unchanged)
       } else {
         const next =
@@ -459,6 +469,7 @@ export function CalendarGrid(props: Props) {
               key={name}
               className="cell"
               data-outside={monthOf(day) !== month || undefined}
+              data-disabled={clampDay(day, props.days) !== day || undefined}
               data-month-edge={date === 1 ? 'first' : date <= 7 ? 'top' : undefined}
             >
               <time

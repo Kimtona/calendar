@@ -1,37 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import type { Mode } from './data'
+import type { Days, Mode } from './data'
+import { formatDay, parseDay, rangeLabel } from './dates'
 import {
   createLink,
   deleteLink,
   linkFor,
   listLinks,
   resetLink,
-  resetRecovery,
-  setLinkRole,
+  updateLink,
   type Link,
+  type LinkOptions,
 } from './server'
 import type { Status } from './sync'
 
 const LABELS = { viewer: 'Can view', editor: 'Can edit' }
+const UNREACHABLE = 'Couldn’t reach the server. Try again.'
 
 interface Props {
   mode: Mode
   status: Status | undefined
   /** Changes that have not reached the server. */
   unsent: number
-  /** Puts the mode on the server. Until this is called, nothing of it has been sent. */
-  onStart: () => Promise<{ calendar: string; token: string }>
-  onStop: () => Promise<void>
+  /** Suggested when somebody wants to share only some days. */
+  suggested: Days
   onLeave: () => void
-  onRecovery: (patch: { token?: string; saved: boolean }) => void
   onClose: () => void
 }
 
-type Page = 'main' | 'stop' | 'recovery' | { link: string }
-
-function CopyButton({ text, label, onCopied }: { text: string; label: string; onCopied?: () => void }) {
+function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState<string | null>(null)
   return (
     <button
@@ -41,7 +39,6 @@ function CopyButton({ text, label, onCopied }: { text: string; label: string; on
         try {
           await navigator.clipboard.writeText(text)
           setDone('Copied')
-          onCopied?.()
         } catch {
           setDone('Couldn’t copy')
         }
@@ -52,51 +49,124 @@ function CopyButton({ text, label, onCopied }: { text: string; label: string; on
   )
 }
 
-export function ShareMenu({ mode, status, unsent, onStart, onStop, onLeave, onRecovery, onClose }: Props) {
-  const [page, setPage] = useState<Page>('main')
+const rights = ({ role, notes }: LinkOptions) => LABELS[role] + (notes ? ' · with notes' : '')
+const dates = ({ days }: LinkOptions) => (days ? rangeLabel(days.first, days.last) : 'All dates')
+
+/** What a link allows, for a new one or one that is there already. */
+function LinkForm(props: {
+  initial: LinkOptions
+  suggested: Days
+  busy: boolean
+  /** Whether something was changed that can be saved. */
+  onChange: (link: LinkOptions | null) => void
+}) {
+  const { initial, suggested, busy, onChange } = props
+  const [role, setRole] = useState(initial.role)
+  const [custom, setCustom] = useState(!!initial.days)
+  const [from, setFrom] = useState(formatDay((initial.days ?? suggested).first))
+  const [to, setTo] = useState(formatDay((initial.days ?? suggested).last))
+  const [notes, setNotes] = useState(initial.notes)
+
+  const first = parseDay(from)
+  const last = parseDay(to)
+  const valid = !custom || (first !== null && last !== null && first <= last)
+  const latest = useRef(onChange)
+  latest.current = onChange
+  useEffect(() => {
+    latest.current(valid ? { role, days: custom ? { first: first!, last: last! } : null, notes } : null)
+  }, [valid, role, custom, first, last, notes])
+
+  return (
+    <fieldset className="rows" disabled={busy}>
+      <label className="row">
+        <span>Permission</span>
+        <Pick
+          label="Permission"
+          value={role}
+          options={[
+            { value: 'viewer', label: LABELS.viewer },
+            { value: 'editor', label: LABELS.editor },
+          ]}
+          onChange={(value) => setRole(value as Link['role'])}
+        />
+      </label>
+      <label className="row">
+        <span>Date range</span>
+        <Pick
+          label="Date range"
+          value={custom ? 'custom' : 'all'}
+          options={[
+            { value: 'all', label: 'All dates' },
+            { value: 'custom', label: 'Custom date range' },
+          ]}
+          onChange={(value) => setCustom(value === 'custom')}
+        />
+      </label>
+      {custom && (
+        <>
+          <label className="row">
+            <span>From</span>
+            <input type="date" value={from} max="9999-12-31" onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label className="row">
+            <span>To</span>
+            <input
+              type="date"
+              value={to}
+              min={from}
+              max="9999-12-31"
+              aria-invalid={!valid}
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </label>
+        </>
+      )}
+      <label className="row">
+        <span>Include event notes</span>
+        <input type="checkbox" className="switch" checked={notes} onChange={(e) => setNotes(e.target.checked)} />
+      </label>
+    </fieldset>
+  )
+}
+
+export function ShareMenu({ mode, status, unsent, suggested, onLeave, onClose }: Props) {
+  /** The link on screen, 'new' for one that is not made yet, or null for the list. */
+  const [page, setPage] = useState<Link | 'new' | null>(null)
+  const [draft, setDraft] = useState<LinkOptions | null>(null)
   const [links, setLinks] = useState<Link[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { share } = mode
-  const owns = share?.role === 'owner'
-  const calendar = share?.id
-  const token = share?.token
+  const joined = mode.sync?.link
+  const calendar = joined ? undefined : mode.sync?.id
 
-  /** Runs one request at a time and shows what went wrong. */
+  const requests = useRef(0)
+  const refresh = useCallback(async (calendar: string) => {
+    const request = ++requests.current
+    const links = await listLinks(calendar)
+    // An older answer can come in last.
+    if (request === requests.current) setLinks(links)
+  }, [])
+
+  useEffect(() => {
+    if (calendar) refresh(calendar).catch(() => setError(UNREACHABLE))
+  }, [calendar, refresh])
+
+  /** Runs one request at a time, shows what went wrong, and returns to the list if nothing did. */
   async function run(task: () => Promise<unknown>) {
     if (busy) return
     setBusy(true)
     setError('')
     try {
       await task()
+      await refresh(calendar!)
+      setPage(null)
     } catch (e) {
-      const offline = !(e instanceof Error) || !('offline' in e) || e.offline
-      const known = e instanceof Error && /^Too many/.test(e.message)
-      setError(offline && !known ? 'Couldn’t reach the server. Try again.' : (e as Error).message)
+      const known = e instanceof Error && (/^Too many/.test(e.message) || ('offline' in e && !e.offline))
+      setError(known ? e.message : UNREACHABLE)
     }
     setBusy(false)
   }
-
-  const requests = useRef(0)
-  const refresh = useCallback(async (calendar: string, token: string) => {
-    const request = ++requests.current
-    const links = await listLinks(calendar, token)
-    // An older answer can come in last.
-    if (request === requests.current) setLinks(links)
-  }, [])
-
-  useEffect(() => {
-    if (!owns || !calendar || !token) return
-    refresh(calendar, token).catch(() => setError('Couldn’t reach the server. Try again.'))
-  }, [owns, calendar, token, refresh])
-
-  const create = (role: Link['role']) =>
-    run(async () => {
-      const at = share ? { calendar: share.id, token: share.token } : await onStart()
-      await createLink(at.calendar, at.token, role)
-      await refresh(at.calendar, at.token)
-    })
 
   function statusText() {
     if (status?.state === 'problem') return `${status.message}. Some changes are only on this device.`
@@ -109,12 +179,14 @@ export function ShareMenu({ mode, status, unsent, onStart, onStop, onLeave, onRe
   }
 
   function renderPage() {
-    if (share && !owns) {
+    if (joined) {
       return (
         <div>
           <h2>{mode.name}</h2>
           <p>
-            Shared with you. {share.role === 'editor' ? 'You can edit its events.' : 'You can view its events.'}
+            Shared with you. You can {mode.sync!.role === 'editor' ? 'view and edit' : 'view'} its events
+            {joined.days && ` from ${rangeLabel(joined.days.first, joined.days.last)}`}
+            {!joined.notes && ', without their notes'}.
           </p>
           {statusText() && <p>{statusText()}</p>}
           <div className="actions">
@@ -129,164 +201,116 @@ export function ShareMenu({ mode, status, unsent, onStart, onStop, onLeave, onRe
       )
     }
 
-    if (page === 'stop') {
+    if (page === 'new') {
       return (
         <div>
-          <h2>Stop sharing {mode.name}?</h2>
-          <p>Everyone else loses access and it is deleted from the server. Your events stay on this device.</p>
+          <h2>New link</h2>
+          <LinkForm
+            initial={{ role: 'viewer', days: null, notes: false }}
+            suggested={suggested}
+            busy={busy}
+            onChange={setDraft}
+          />
           <div className="actions">
-            <button type="button" className="text-button" onClick={() => setPage('main')}>
+            <button type="button" className="text-button" onClick={() => setPage(null)}>
               Cancel
-            </button>
-            <button type="button" className="text-button strong" disabled={busy} onClick={() => run(onStop)}>
-              Stop sharing
-            </button>
-          </div>
-        </div>
-      )
-    }
-
-    if (page === 'recovery' && share) {
-      return (
-        <div>
-          <h2>Recovery link</h2>
-          <p>
-            Opens {mode.name} as its owner, on another device or after this browser’s data is cleared. Keep it to
-            yourself. Resetting it signs out your other devices.
-          </p>
-          <div className="actions">
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy}
-              onClick={() => run(async () => onRecovery({ token: await resetRecovery(share.id, share.token), saved: false }))}
-            >
-              Reset
-            </button>
-            <CopyButton
-              key={share.token}
-              text={linkFor(share.token)}
-              label="Copy recovery link"
-              onCopied={() => onRecovery({ saved: true })}
-            />
-          </div>
-        </div>
-      )
-    }
-
-    const link = typeof page === 'object' && links?.find((l) => l.id === page.link)
-    if (link && share) {
-      const change = (task: () => Promise<unknown>) =>
-        run(async () => {
-          await task()
-          await refresh(share.id, share.token)
-          setPage('main')
-        })
-      return (
-        <div>
-          <h2>{LABELS[link.role]} link</h2>
-          <div className="rows">
-            <label className="row">
-              <span>Permission</span>
-              <Pick
-                label="Permission"
-                value={link.role}
-                options={[
-                  { value: 'viewer', label: LABELS.viewer },
-                  { value: 'editor', label: LABELS.editor },
-                ]}
-                onChange={(role) => change(() => setLinkRole(link.id, role as Link['role']))}
-              />
-            </label>
-          </div>
-          <p className="lined">Turning off or resetting this link removes everyone who joined with it.</p>
-          <div className="actions">
-            <button type="button" className="text-button" disabled={busy} onClick={() => change(() => deleteLink(link.id))}>
-              Turn off
             </button>
             <button
               type="button"
               className="text-button strong"
-              disabled={busy}
-              onClick={() => change(() => resetLink(link.id, share.token))}
+              disabled={busy || !draft}
+              onClick={() => run(() => createLink(calendar!, draft!))}
             >
-              Reset link
+              Create link
             </button>
           </div>
         </div>
       )
     }
 
-    const known = share ? links : []
-    const rows = (['viewer', 'editor'] as const).flatMap((role): { role: Link['role']; link?: Link }[] => {
-      const some = known?.filter((l) => l.role === role) ?? []
-      return some.length ? some.map((link) => ({ role, link })) : [{ role }]
-    })
+    if (page) {
+      return (
+        <div>
+          <h2>Link</h2>
+          <LinkForm key={page.id} initial={page} suggested={suggested} busy={busy} onChange={setDraft} />
+          <p className="lined">
+            {page.people === 0
+              ? 'Nobody has opened this link yet.'
+              : `Opened in ${page.people === 1 ? '1 browser' : `${page.people} browsers`}.`}{' '}
+            Changes apply to everyone who has it. Turning it off or resetting it ends their access.
+          </p>
+          <div className="actions">
+            <button type="button" className="text-button" disabled={busy} onClick={() => run(() => deleteLink(page.id))}>
+              Turn off
+            </button>
+            <button type="button" className="text-button" disabled={busy} onClick={() => run(() => resetLink(page.id))}>
+              Reset link
+            </button>
+            <button
+              type="button"
+              className="text-button strong"
+              disabled={busy || !draft}
+              onClick={() => run(() => updateLink(page.id, draft!))}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div>
         <h2>Share {mode.name}</h2>
         <p>
-          {statusText() ||
-            (share && !share.saved
-              ? 'Save the recovery link too. Without it, you can’t manage sharing once this browser’s data is gone.'
-              : 'Anyone with a link can open this mode and its notes. Your other modes stay on this device.')}
+          {!calendar
+            ? 'This mode has to be synced before it can be shared. That usually takes a moment.'
+            : links?.length
+              ? 'Links work until you turn them off, whatever dates they show.'
+              : links
+                ? 'Only you can see this mode. Whoever gets a link sees what you choose, without signing in.'
+                : 'Loading…'}
         </p>
-        <div className="rows" aria-busy={busy}>
-          {rows.map(({ role, link }) =>
-            link ? (
+        {!!links?.length && (
+          <div className="rows">
+            {links.map((link) => (
               <div key={link.id} className="row link-row">
-                <span>{LABELS[role]}</span>
-                <small>{link.people > 0 && `${link.people} joined`}</small>
-                {link.token && <CopyButton key={link.token} text={linkFor(link.token)} label="Copy link" />}
+                <span>
+                  {rights(link)}
+                  <small>{dates(link)}</small>
+                </span>
+                <CopyButton key={link.token} text={linkFor(link.token)} label="Copy" />
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={`Manage the ${LABELS[role]} link`}
-                  onClick={() => setPage({ link: link.id })}
+                  aria-label={`Change this link: ${rights(link)}, ${dates(link)}`}
+                  onClick={() => setPage(link)}
                 >
                   <svg viewBox="0 0 16 16" aria-hidden>
                     <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" />
                   </svg>
                 </button>
               </div>
-            ) : (
-              <div key={role} className="row link-row">
-                <span>{LABELS[role]}</span>
-                <button
-                  type="button"
-                  className="text-button strong"
-                  aria-label={`Create a ${LABELS[role]} link`}
-                  disabled={busy || !known}
-                  onClick={() => create(role)}
-                >
-                  Create link
-                </button>
-              </div>
-            ),
-          )}
-        </div>
-        {share && (
-          <div className="actions">
-            <button type="button" className="text-button" onClick={() => setPage('stop')}>
-              Stop sharing
-            </button>
-            <button type="button" className="text-button" data-unsaved={!share.saved || undefined} onClick={() => setPage('recovery')}>
-              Recovery link
-            </button>
+            ))}
           </div>
         )}
+        <div className="actions">
+          <button type="button" className="text-button" disabled={!links} onClick={() => setPage('new')}>
+            + New link
+          </button>
+        </div>
       </div>
     )
   }
 
   const back = () => {
     setError('')
-    if (page === 'main') onClose()
-    else setPage('main')
+    if (page) setPage(null)
+    else onClose()
   }
   return (
     <Popover label="Share" anchor=".share-button" align="end" onEscape={back} onDismiss={onClose}>
-      <div className="share">
+      <div className="share" aria-busy={busy}>
         {renderPage()}
         {error && (
           <p className="error" role="alert">

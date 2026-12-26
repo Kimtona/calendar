@@ -40,6 +40,13 @@ export const shortMonth = (day: Day) => format(day, { month: 'short' })
 export const longLabel = (day: Day) =>
   format(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
 
+/** Such as "Jan 3 – Feb 5, 2027". */
+export const rangeLabel = (first: Day, last: Day) =>
+  new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).formatRange(
+    first * MS,
+    last * MS,
+  )
+
 function format(day: Day, options: Intl.DateTimeFormatOptions) {
   return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(day * MS)
 }
