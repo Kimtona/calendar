@@ -1,0 +1,61 @@
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+
+const GAP = 8
+const MARGIN = 12
+
+interface Props {
+  label: string
+  /** CSS selector of the element to sit next to. */
+  anchor: string
+  align?: 'start' | 'end'
+  onDismiss: () => void
+  onEscape: () => void
+  children: ReactNode
+}
+
+/** A native modal dialog placed beside its anchor. The backdrop is the "outside". */
+export function Popover({ label, anchor, align = 'start', onDismiss, onEscape, children }: Props) {
+  const ref = useRef<HTMLDialogElement>(null)
+
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+
+    // The anchor can move while the form changes, so measure it once and stay put.
+    const target = document.querySelector(anchor)?.getBoundingClientRect()
+    const place = () => {
+      const { width, height } = dialog.getBoundingClientRect()
+      const clamp = (v: number, max: number) => Math.max(MARGIN, Math.min(v, max - MARGIN))
+      const x = target ? (align === 'end' ? target.right - width : target.left) : 0
+      const below = (target?.bottom ?? 0) + GAP
+      const above = (target?.top ?? 0) - GAP - height
+      const y = below + height + MARGIN <= innerHeight || above < MARGIN ? below : above
+      dialog.style.left = `${clamp(x, innerWidth - width)}px`
+      dialog.style.top = `${clamp(y, innerHeight - height)}px`
+    }
+    const observer = new ResizeObserver(place)
+    observer.observe(dialog)
+    window.addEventListener('resize', place)
+    place()
+    return () => {
+      window.removeEventListener('resize', place)
+      observer.disconnect()
+      dialog.close()
+    }
+  }, [anchor, align])
+
+  return (
+    <dialog
+      ref={ref}
+      className="popover"
+      aria-label={label}
+      onPointerDown={(e) => e.target === e.currentTarget && onDismiss()}
+      onCancel={(e) => {
+        e.preventDefault()
+        onEscape()
+      }}
+    >
+      {children}
+    </dialog>
+  )
+}

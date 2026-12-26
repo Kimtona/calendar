@@ -1,0 +1,63 @@
+<img src="public/icon.svg" width="88" alt="Calendar 아이콘" />
+
+# Calendar
+
+심플하고 감성적인 개인용 월간 캘린더. 서버도, 로그인도, 비용도 없이 브라우저에서 바로 쓸 수 있습니다.
+
+**→ [kimtona.github.io/calendar](https://kimtona.github.io/calendar/)**
+
+![2027년 1월 화면](docs/screenshot.png)
+
+## 주요 기능
+
+- 여러 날에 걸친 일정을 하나의 연속된 막대로 보여주는 월간 캘린더
+- 드래그로 일정 생성, 이동, 기간 조정
+- 겹치는 일정은 세로로 정렬하고, 주나 월을 넘어가는 일정은 이어서 표시
+- 팔레트 3종(Lavender, Muted Vintage, Soft Candy)과 HEX 직접 입력
+- 배경색에 어울리는 글자색 자동 설정
+- 자동 저장, JSON import/export
+- 앱으로 설치 가능, 오프라인 지원
+
+## 사용법
+
+| 하고 싶은 일 | 방법 |
+| --- | --- |
+| 일정 추가 | 날짜를 클릭하거나 범위를 드래그 |
+| 일정 이동 | 막대를 드래그 |
+| 기간 조정 | 막대의 양 끝을 드래그 |
+| 수정, 삭제 | 막대를 클릭 |
+| 저장, 취소 | 편집창 바깥 클릭은 저장, Esc는 취소 |
+| 새 일정의 기본색 | 왼쪽 아래 색상 원 |
+| 팔레트, import/export | 오른쪽 아래 팔레트 버튼 |
+
+팔레트 색을 쓴 일정은 팔레트를 바꾸면 함께 바뀌고, HEX를 직접 입력한 일정은 그대로 유지됩니다.
+
+### 앱으로 설치
+
+- **macOS Safari**: 파일 → Dock에 추가
+- **macOS Chrome**: 주소창 오른쪽의 설치 아이콘
+- **iPhone, iPad**: Safari 공유 버튼 → 홈 화면에 추가
+- **Android**: Chrome 메뉴 → 홈 화면에 추가
+
+## 데이터와 개인정보
+
+일정은 사용 중인 브라우저의 LocalStorage에만 저장되고 어디로도 전송되지 않습니다.
+그래서 브라우저, 기기, 주소, 설치한 앱마다 데이터가 따로일 수 있고, 브라우저 데이터를 지우면 일정도 사라집니다.
+옮기거나 백업할 때는 **Export JSON**으로 저장한 뒤 새 위치에서 **Import JSON**을 하세요.
+Import는 기존 일정을 지우지 않고 합치며, id가 같은 일정만 파일 내용으로 바뀝니다.
+
+## 개발
+
+React, TypeScript, Vite로 만들었습니다.
+
+```sh
+npm install
+npm run dev     # 개발 서버
+npm run build   # dist/에 빌드
+```
+
+`main`에 push하면 GitHub Actions가 빌드해서 GitHub Pages에 배포합니다.
+
+## 라이선스
+
+[MIT](LICENSE)

@@ -1,0 +1,76 @@
+import { useRef } from 'react'
+import { HexInput } from './HexInput'
+import { Popover } from './Popover'
+import { PALETTE_NAMES, PRESETS, type PaletteName } from './colors'
+import type { CalendarData } from './data'
+
+interface Props {
+  data: CalendarData
+  onPalette: (palette: PaletteName) => void
+  onCustomColors: (colors: string[]) => void
+  onImport: (file: File) => void
+  onExport: () => void
+  onClose: () => void
+}
+
+export function Settings({ data, onPalette, onCustomColors, onImport, onExport, onClose }: Props) {
+  const file = useRef<HTMLInputElement>(null)
+
+  return (
+    <Popover label="Palette and data" anchor=".palette-button" align="end" onEscape={onClose} onDismiss={onClose}>
+      <div className="settings">
+        <div role="group" aria-label="Palette">
+          {PALETTE_NAMES.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="palette-option"
+              aria-pressed={data.palette === name}
+              onClick={() => onPalette(name)}
+            >
+              <span>{name}</span>
+              <span className="dots">
+                {(name === 'Custom' ? data.customColors : PRESETS[name]).map((color, i) => (
+                  <i key={i} style={{ background: color }} />
+                ))}
+              </span>
+            </button>
+          ))}
+        </div>
+        {data.palette === 'Custom' && (
+          <div className="custom-colors">
+            {data.customColors.map((color, i) => (
+              <label key={i}>
+                <i style={{ background: color }} />
+                <HexInput
+                  label={`Custom color ${i + 1}`}
+                  value={color}
+                  onChange={(hex) => onCustomColors(data.customColors.with(i, hex))}
+                />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="actions">
+          <button type="button" className="text-button" onClick={() => file.current!.click()}>
+            Import JSON
+          </button>
+          <button type="button" className="text-button" onClick={onExport}>
+            Export JSON
+          </button>
+        </div>
+        <input
+          ref={file}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          onChange={(e) => {
+            const chosen = e.target.files?.[0]
+            e.target.value = '' // lets the same file be chosen again
+            if (chosen) onImport(chosen)
+          }}
+        />
+      </div>
+    </Popover>
+  )
+}
