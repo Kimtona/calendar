@@ -363,6 +363,25 @@ div.mode-button:hover {
   justify-content: center;
   gap: 12px;
   color: var(--muted);
+  text-align: center;
+}
+
+/* Out of sight, unless the person has to click something. */
+.captcha {
+  position: fixed;
+  inset: auto 0 calc(24px + env(safe-area-inset-bottom));
+  width: 300px;
+  height: 65px;
+  margin: 0 auto;
+  border: 0;
+}
+
+.captcha:not([data-asking]) {
+  visibility: hidden;
+}
+
+body:has(.opening) .captcha {
+  top: calc(50% + 60px);
 }
 
 .mode-button > span,

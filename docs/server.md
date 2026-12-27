@@ -3,7 +3,7 @@
 Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 Google 로그인을 사용합니다. 둘 다 무료 범위로 충분합니다.
 순서대로 하면 됩니다. Google과 Supabase가 서로의 값을 필요로 해서 두 사이트를 한 번 오갑니다.
 
-> `sb_secret_`으로 시작하는 키, 데이터베이스 비밀번호, Google **Client secret**은 저장소나 채팅 어디에도 올리지 마세요. 앱에 필요한 값은 5단계의 두 개뿐입니다.
+> `sb_secret_`으로 시작하는 키, 데이터베이스 비밀번호, Google **Client secret**, Turnstile **Secret key**는 저장소나 채팅 어디에도 올리지 마세요. 앱에 필요한 값은 5단계의 세 개뿐입니다.
 
 ## 1. Supabase 프로젝트 만들기
 
@@ -46,15 +46,25 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 
 ## 5. 앱에 연결하기
 
-**Settings → API Keys**의 **Publishable key**와 프로젝트 주소를 `server.json`에 넣습니다. 이 두 값은 공개되어도 됩니다.
-다른 종류의 키를 넣으면 빌드가 실패합니다.
+**Settings → API Keys**의 **Publishable key**와 프로젝트 주소, 그리고 [Cloudflare Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) 위젯(Managed, hostname `kimtona.github.io`)의 **Site key**를 `server.json`에 넣습니다. 세 값은 공개되어도 됩니다.
+비밀 키를 넣으면 빌드가 실패합니다.
 
 ```json
 {
   "url": "https://xxxx.supabase.co",
-  "publishableKey": "sb_publishable_..."
+  "publishableKey": "sb_publishable_...",
+  "turnstileSiteKey": "0x4..."
 }
 ```
+
+## 6. CAPTCHA 켜기
+
+**앱을 배포한 뒤에** 켭니다. 먼저 켜면 배포할 때까지 공유 링크를 처음 여는 사람이 들어올 수 없습니다.
+
+[**Authentication → Bot and Abuse Protection**](https://supabase.com/dashboard/project/_/auth/protection)에서 **Enable CAPTCHA protection**을 켜고, 제공자로 Turnstile을 고른 뒤 Turnstile의 **Secret key**를 입력합니다.
+
+익명 계정을 새로 만들 때만 적용됩니다. Google 로그인, 자동 동기화, 이미 링크를 연 브라우저에는 영향이 없습니다.
+문제가 생기면 여기서 끄면 됩니다. 앱은 켜져 있을 때와 꺼져 있을 때 모두 작동합니다.
 
 ## 다른 사람이 용량을 쓰지 못하게 하는 방법
 
@@ -63,6 +73,7 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 | 앱 | 로그인하지 않은 사람의 데이터는 전송하지 않음 |
 | Google (Testing) | Test users에 없는 계정의 로그인 |
 | 가입 전 검사 (`check_new_user`) | 허용 목록에 없는 계정, 유효한 공유 링크가 없는 익명 계정 생성 |
+| CAPTCHA (Turnstile) | 프로그램으로 익명 계정을 대량 생성 |
 | DB 함수 | 매 요청마다 확인. 허용된 Google 계정만 캘린더와 링크를 만들 수 있음 |
 | 한도 | 편집 링크로 들어온 사람도 캘린더당 일정 5,000개, 글자 100만 자, 링크당 200명까지 |
 
@@ -78,6 +89,8 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 - 링크는 256비트 난수입니다. 소유자의 다른 기기에서도 복사할 수 있도록 서버에 보관합니다.
 - 실시간 신호에는 버전 번호만 들어 있고, 내용은 매번 권한 검사를 거쳐 받아 갑니다.
 
+- Turnstile은 캘린더 페이지가 아니라 별도의 [`captcha.html`](../public/captcha.html)에서 실행합니다. Turnstile 스크립트는 자신이 있는 페이지의 주소를 Cloudflare로 보내는데, 캘린더 주소에는 공유 링크의 토큰이 들어 있을 수 있기 때문입니다.
+
 ## 로컬에서 개발하고 테스트하기
 
 Docker가 필요합니다.
@@ -88,7 +101,7 @@ CALENDAR_SERVER_URL=http://127.0.0.1:54321 CALENDAR_SERVER_KEY=sb_publishable_..
 SUPABASE_KEY=sb_publishable_... SUPABASE_SECRET=sb_secret_... npm run test:server    # 권한 우회 시도 테스트
 ```
 
-두 키는 로컬 서버의 것입니다. 실제 프로젝트에는 이 테스트를 실행하지 마세요.
+CAPTCHA까지 확인하려면 `CALENDAR_SITE_KEY`에 [Cloudflare 테스트 키](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)를 넣습니다. 위의 두 Supabase 키는 로컬 서버의 것입니다. 실제 프로젝트에는 이 테스트를 실행하지 마세요.
 
 ## 무료 플랜에서 알아 둘 점
 

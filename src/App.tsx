@@ -299,7 +299,7 @@ export function App({ store, visit, onLink }: Props) {
     setModesOpen(false)
     setShareOpen(false)
     // If this does not get through, the calendar is gone from this device all the same.
-    leaveLink(mode.sync!.link!.token, mode.sync!.id).catch(() => {})
+    leaveLink(mode.sync!.id).catch(() => {})
     updateWithUndo(
       `${mode.name} removed`,
       (data) => removeMode(data, mode.id),

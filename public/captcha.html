@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Cloudflare Turnstile is only allowed in here, away from the calendar. See src/captcha.ts. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Confirm that you are human</title>
+    <style>
+      body {
+        margin: 0;
+      }
+    </style>
+    <script>
+      const tell = (message) => parent.postMessage(message, location.origin)
+      let failures = 0
+
+      function start() {
+        turnstile.render('#widget', {
+          sitekey: location.hash.slice(1),
+          theme: 'light',
+          appearance: 'interaction-only',
+          'response-field': false,
+          'retry-interval': 2000,
+          callback: (token) => tell({ token }),
+          'before-interactive-callback': () => tell({ asking: true }),
+          'unsupported-callback': () => tell({ failed: true }),
+          // It tries again by itself, which helps with a bad connection but not with a wrong key or address.
+          'error-callback': (code) => {
+            if (++failures > 1 || /^(1101|1102|400)/.test(code)) tell({ failed: true })
+            return true
+          },
+        })
+      }
+    </script>
+  </head>
+  <body>
+    <div id="widget"></div>
+    <script
+      src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=start"
+      onerror="tell({ failed: true })"
+      async
+    ></script>
+  </body>
+</html>

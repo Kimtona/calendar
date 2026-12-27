@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- No connections anywhere, except to the server for sync and sharing that vite.config.ts adds here. -->
+    <!-- No connections anywhere, except to the server for sync and sharing that vite.config.ts adds here.
+         It also allows captcha.html in a frame, which is only loaded to open a shared calendar. -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"

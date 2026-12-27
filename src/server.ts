@@ -1,9 +1,10 @@
 import { createClient, isAuthRetryableFetchError, type SupabaseClient } from '@supabase/supabase-js'
+import { confirmHuman, type Asking } from './captcha'
 import { readDays, type Days, type Mode, type Role } from './data'
 import { formatDay } from './dates'
 import type { State } from './merge'
 
-declare const __SERVER__: { url: string; key: string }
+declare const __SERVER__: { url: string; key: string; siteKey: string }
 
 /** False in a build without a server, and where the browser has no Web Crypto. */
 export const hasServer = !!__SERVER__.url && !!globalThis.crypto?.subtle
@@ -260,36 +261,64 @@ export const tokenIn = (text: string): string | null => LINK_PATTERN.exec(text)?
 
 // ---- Calendars we have a link to ----
 
+/** One at a time, so that nobody is asked twice whether they are human. */
+let entering: Promise<unknown> = Promise.resolve()
+
 /** Makes sure there is an account. The server only makes one for somebody with a working link. */
-async function enter(token: string): Promise<boolean> {
+async function enter(token: string, asking?: Asking): Promise<boolean> {
   const { auth } = asGuest()
   const { data, error } = await auth.getSession()
   if (data.session) return true
   if (error && isAuthRetryableFetchError(error)) throw new ServerError(error.message, true)
-  return exclusively('calendar.session', async () => {
-    if ((await auth.getSession()).data.session) return true
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
-    const invite = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-    const { error } = await auth.signInAnonymously({ options: { data: { invite } } })
-    if (error?.status === 403) return false
-    if (error?.status === 429) {
-      throw new ServerError('Too many people opened links from this network. Try again in an hour.', true)
-    }
-    if (error) throw new ServerError(error.message, isAuthRetryableFetchError(error))
-    return true
-  })
+  const turn = entering.then(() => exclusively('calendar.session', () => signUp(token, asking)))
+  entering = turn.catch(() => {})
+  return turn
 }
 
+async function signUp(token: string, asking?: Asking): Promise<boolean> {
+  const { auth } = asGuest()
+  if ((await auth.getSession()).data.session) return true
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  const invite = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+  for (let again = true; ; again = false) {
+    const captchaToken = __SERVER__.siteKey ? await confirm(asking) : undefined
+    const { error } = await auth.signInAnonymously({ options: { data: { invite }, captchaToken } })
+    if (!error) return true
+    if (error.status === 403) return false
+    if (error.code === 'captcha_failed') {
+      if (again) continue // it can have become too old on the way
+      throw new ServerError(NOT_CONFIRMED, false)
+    }
+    if (error.status === 429) {
+      throw new ServerError('Too many people opened links from this network. Try again in an hour.', true)
+    }
+    throw new ServerError(error.message, isAuthRetryableFetchError(error))
+  }
+}
+
+const NOT_CONFIRMED = 'Couldn’t confirm that you are human. A content blocker can be the reason'
+
+const confirm = (asking?: Asking) =>
+  confirmHuman(__SERVER__.siteKey, asking).catch(() => {
+    throw navigator.onLine ? new ServerError(NOT_CONFIRMED, false) : new ServerError('Offline', true)
+  })
+
 /** Null if the link does not work. */
-async function callAsGuest<T>(token: string, name: string, args: Record<string, unknown>): Promise<T | null> {
-  if (!(await enter(token))) return null
+async function callAsGuest<T>(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+  asking?: Asking,
+): Promise<T | null> {
+  if (!(await enter(token, asking))) return null
   try {
     return await call<T>(asGuest(), name, args)
   } catch (error) {
     if (!(error as { gone?: boolean }).gone) throw error
     // Accounts that were not used for long are removed. A new one gets in with the same link.
     await asGuest().auth.signOut({ scope: 'local' })
-    return (await enter(token)) ? call<T>(asGuest(), name, args) : null
+    return (await enter(token, asking)) ? call<T>(asGuest(), name, args) : null
   }
 }
 
@@ -305,8 +334,14 @@ export interface Invitation {
 }
 
 /** Null if the link does not work (any more). */
-export const joinLink = (token: string) => callAsGuest<Invitation>(token, 'join_link', { p_token: token })
-export const leaveLink = (token: string, link: string) => callAsGuest(token, 'leave_link', { p_link: link })
+export const joinLink = (token: string, asking?: Asking) =>
+  callAsGuest<Invitation>(token, 'join_link', { p_token: token }, asking)
+
+export async function leaveLink(link: string) {
+  const { data } = await asGuest().auth.getSession()
+  // Without an account there is nothing to leave.
+  if (data.session) await call(asGuest(), 'leave_link', { p_link: link })
+}
 
 export const syncLink = async (
   token: string,

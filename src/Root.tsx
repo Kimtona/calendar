@@ -3,7 +3,7 @@ import { App } from './App'
 import { ME, newId, readDays, takesAll, type CalendarData, type Mode } from './data'
 import { today } from './dates'
 import { keepUnsent, removeMode } from './merge'
-import { ServerError, hasServer, joinLink, leaveLink, tokenIn, type Invitation } from './server'
+import { ServerError, hasServer, joinLink, leaveLink, linkFor, tokenIn, type Invitation } from './server'
 import { forgetOldVisits, forgetVisit, loadView, personal, saveView, visitStore, visited, type Store } from './storage'
 
 /** The address without a link in it. */
@@ -46,7 +46,7 @@ export function Root() {
   return at.token ? (
     <Visitor key={at.visit} token={at.token} onClose={close} />
   ) : (
-    <App key={at.visit} store={personal} onLink={(token) => (location.hash = `join=${token}`)} />
+    <App key={at.visit} store={personal} onLink={(token) => (location.href = linkFor(token))} />
   )
 }
 
@@ -104,7 +104,7 @@ function add(store: Store, token: string) {
   const old = data.modes.find((m) => m.sync?.link?.calendar === mode.sync!.link!.calendar)
   if (old) {
     data = removeMode(keepUnsent(data, old).data, old.id)
-    leaveLink(old.sync!.link!.token, old.sync!.id).catch(() => {})
+    leaveLink(old.sync!.id).catch(() => {})
   }
   const { seen: _, ...link } = mode.sync!.link!
   const own = events.filter((e) => e.mode === mode.id)
@@ -125,7 +125,9 @@ function add(store: Store, token: string) {
   show(added)
 }
 
-type State = 'opening' | 'open' | { problem: string }
+const sentence = (text: string) => `${text}.`.replace('..', '.')
+
+type State = 'opening' | 'asking' | 'open' | { problem: string; again?: boolean }
 
 /** Shows a shared calendar right away. Adding it is up to whoever opened the link. */
 function Visitor({ token, onClose }: { token: string; onClose: (replace: boolean) => void }) {
@@ -137,12 +139,14 @@ function Visitor({ token, onClose }: { token: string; onClose: (replace: boolean
     return 'open'
   })
 
+  const opening = state === 'opening' || state === 'asking'
   useEffect(() => {
-    if (state !== 'opening') return
-    let gone = false
-    joinLink(token).then(
+    if (!opening) return
+    const leaving = new AbortController()
+    const { signal } = leaving
+    joinLink(token, { signal, onAsk: () => setState('asking') }).then(
       (invitation) => {
-        if (gone) return
+        if (signal.aborted) return
         if (!invitation) return setState({ problem: 'This link doesn’t work any more.' })
         const data = store.load()
         const next = visited(data) ? data : { ...data, modes: [...data.modes, begin(invitation, token)] }
@@ -150,23 +154,35 @@ function Visitor({ token, onClose }: { token: string; onClose: (replace: boolean
         setState(problem ? { problem } : 'open')
       },
       (error: unknown) => {
-        const known = error instanceof ServerError && /^Too many/.test(error.message)
-        if (!gone) setState({ problem: known ? error.message : 'Couldn’t reach the server.' })
+        const known = error instanceof ServerError && /^(Too many|Couldn’t confirm)/.test(error.message)
+        const problem = known ? sentence(error.message) : 'Couldn’t reach the server.'
+        if (!signal.aborted) setState({ problem, again: true })
       },
     )
-    return () => {
-      gone = true
-    }
-  }, [state, store, token])
+    return () => leaving.abort()
+  }, [opening, store, token])
 
   if (state !== 'open') {
+    const text =
+      state === 'opening'
+        ? 'Opening the shared calendar…'
+        : state === 'asking'
+          ? 'Confirm that you are human to open the shared calendar.'
+          : state.problem
     return (
       <main className="calendar opening">
-        <p role="status">{state === 'opening' ? 'Opening the shared calendar…' : state.problem}</p>
+        <p role="status">{text}</p>
         {state !== 'opening' && (
-          <button type="button" className="text-button strong" onClick={() => onClose(true)}>
-            My calendar
-          </button>
+          <div>
+            {state !== 'asking' && state.again && (
+              <button type="button" className="text-button strong" onClick={() => setState('opening')}>
+                Try again
+              </button>
+            )}
+            <button type="button" className="text-button" onClick={() => onClose(true)}>
+              My calendar
+            </button>
+          </div>
         )}
       </main>
     )
@@ -187,7 +203,7 @@ function Visitor({ token, onClose }: { token: string; onClose: (replace: boolean
         onClose: () => onClose(false),
         onEnd: (text) => {
           forgetVisit(token)
-          setState({ problem: `${text}.`.replace('..', '.') })
+          setState({ problem: sentence(text) })
         },
       }}
     />
