@@ -6,7 +6,7 @@
 
 **→ [kimtona.github.io/calendar](https://kimtona.github.io/calendar/)**
 
-![2027년 1월 화면](public/screenshot.png)
+![2027년 1월 화면](docs/screenshot.png)
 
 ## 주요 기능
 
@@ -157,6 +157,14 @@ npm run build   # dist/에 빌드
 동기화와 공유 기능은 `server.json`에 Supabase 프로젝트 주소와 공개용 키(`sb_publishable_…`)가 있을 때만 켜집니다. 설정 방법은 [docs/server.md](docs/server.md)에 있습니다.
 
 `main`에 push하면 GitHub Actions가 빌드해서 GitHub Pages에 배포합니다.
+
+## 버전
+
+현재 안정 버전은 `v0.9.0`입니다.
+
+- [변경 기록](CHANGELOG.md): 버전별 기능, 변경, 알려진 한계
+- [데이터베이스 마이그레이션](supabase/README.md): SQL 파일과 실행 순서
+- [안정 버전으로 되돌리기](docs/ROLLBACK.md): 문제가 생겼을 때 앱과 데이터베이스를 되돌리는 방법
 
 ## 라이선스
 

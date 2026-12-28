@@ -310,7 +310,7 @@ delete from private.cloud_users where email = 'someone@gmail.com';
 내 Fork는 직접 업데이트하기 전까지 바뀌지 않습니다.
 
 1. 캘린더에서 **Export JSON**으로 사본을 저장합니다.
-2. [원본의 migrations 폴더](https://github.com/Kimtona/calendar/tree/main/supabase/migrations)를 봅니다. 아직 실행하지 않은 파일이 있으면 SQL Editor에서 오래된 것부터 한 번씩만 실행합니다. 이미 실행한 파일은 다시 실행하지 마세요.
+2. [원본의 migrations 폴더](https://github.com/Kimtona/calendar/tree/main/supabase/migrations)를 봅니다. 아직 실행하지 않은 파일이 있으면 SQL Editor에서 오래된 것부터 한 번씩만 실행합니다. 이미 실행한 파일은 다시 실행하지 마세요. 실수로 `20261228000000_selections.sql`을 다시 실행했다면 `20261228120000_several_modes.sql`을 한 번 더 실행하세요. 데이터를 바꾸지 않고 함수를 현재 내용으로 되돌립니다. 버전마다 달라진 점은 [변경 기록](../CHANGELOG.md)에 있습니다.
 3. 내 Fork에서 **Sync fork → Update branch**를 누릅니다.
 
    > ⛔ **Discard commits는 절대 누르지 마세요.** 내가 바꾼 내용이 사라지고 `server.json`에 원본 서버가 다시 들어갑니다.

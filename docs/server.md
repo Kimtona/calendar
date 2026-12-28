@@ -10,7 +10,7 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 ## 1. Supabase 프로젝트 만들기
 
 1. [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. 지역은 `Northeast Asia (Seoul)`을 권장합니다.
-2. 왼쪽 **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일을 이름 순서대로 하나씩 붙여넣고 **Run**. 이미 실행한 파일은 다시 실행하지 않습니다.
+2. 왼쪽 **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일을 이름 순서대로 하나씩 붙여넣고 **Run**. 이미 실행한 파일은 다시 실행하지 않습니다. 파일마다 하는 일은 [마이그레이션 문서](../supabase/README.md)에 있습니다.
 3. 같은 곳에서 Cloud sync를 쓸 Google 주소를 등록합니다. **이 목록에 있는 계정만** 서버에 캘린더를 저장할 수 있습니다. 주소는 소문자로 쓰고, 저장소에는 올리지 마세요.
 
    ```sql

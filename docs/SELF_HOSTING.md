@@ -310,7 +310,7 @@ To see who is allowed, run `select * from private.cloud_users;`.
 Your fork does not change until you want it to.
 
 1. In your calendar, save a copy with **Export JSON**.
-2. Look at the [migrations of the original](https://github.com/Kimtona/calendar/tree/main/supabase/migrations). If there are files that you have not run yet, run them in the SQL Editor, oldest first and each only once. Never run a file a second time.
+2. Look at the [migrations of the original](https://github.com/Kimtona/calendar/tree/main/supabase/migrations). If there are files that you have not run yet, run them in the SQL Editor, oldest first and each only once. Never run a file a second time. If you did run `20261228000000_selections.sql` again, run `20261228120000_several_modes.sql` once more: it brings back the current functions and changes no data. What is new in each version is in the [changelog](../CHANGELOG.md) (in Korean).
 3. In your fork choose **Sync fork → Update branch**.
 
    > ⛔ **Never choose Discard commits.** It throws away your changes and puts the original server back into `server.json`.
