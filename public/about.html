@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="description" content="Mini Calendar is a minimal monthly calendar that lives in your browser." />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="icon" href="./favicon.png" sizes="48x48" type="image/png" />
+    <link rel="icon" href="./icon.svg" sizes="any" type="image/svg+xml" />
+    <link rel="stylesheet" href="./pages.css" />
+    <title>Mini Calendar</title>
+  </head>
+  <body>
+    <header>
+      <a class="home" href="./about.html"><img src="./icon.svg" alt="" />Mini Calendar</a>
+      <a href="#ko" lang="ko">한국어</a>
+    </header>
+
+    <main>
+      <section id="en">
+        <h1>Mini Calendar</h1>
+        <p class="muted">A minimal monthly calendar that lives in your browser. Free, and no account needed.</p>
+        <a class="open" href="./">Open the calendar</a>
+        <img
+          class="shot"
+          src="./screenshot.png"
+          width="2560"
+          height="1720"
+          alt="January 2027 in Mini Calendar, with events shown as colored bars across the days"
+        />
+
+        <h2>What it does</h2>
+        <ul>
+          <li>Shows weeks in one continuous scroll, with events as colored bars across the days.</li>
+          <li>Click or drag to add an event. Drag it to move it, change its length or its place in the order.</li>
+          <li>Keeps separate calendars, called modes, such as Me, Work and School, and shows them together in All.</li>
+          <li>Adds notes, color palettes, and import and export of everything as a file.</li>
+          <li>Works offline, and can be installed as an app.</li>
+          <li>Shares one mode by link, for the dates you choose, to view or to edit.</li>
+        </ul>
+
+        <h2>Why it offers signing in with Google</h2>
+        <p>
+          Mini Calendar works without signing in, and your events then stay in your browser. Signing in with Google is
+          optional. It does one thing: it recognizes you, so that <strong>Cloud sync</strong> can keep your own modes the
+          same on all your devices, and so that only you can share them. For now, only invited Google accounts can use
+          Cloud sync.
+        </p>
+        <p>
+          Mini Calendar receives your email address and basic profile from Google. It does not ask for access to your
+          Google Calendar, Gmail, contacts or any other Google data. The <a href="./privacy.html">privacy policy</a> has
+          the details.
+        </p>
+        <p>People who open a shared link do not need to sign in.</p>
+      </section>
+
+      <section id="ko" lang="ko">
+        <h1>Mini Calendar</h1>
+        <p class="muted">브라우저 안에서 쓰는 미니멀 월간 캘린더. 무료이고 계정이 필요 없습니다.</p>
+        <a class="open" href="./">캘린더 열기</a>
+
+        <h2>할 수 있는 일</h2>
+        <ul>
+          <li>주 단위로 끊김 없이 스크롤되고, 일정은 날짜를 가로지르는 색 막대로 보입니다.</li>
+          <li>클릭하거나 드래그해서 일정을 만들고, 막대를 끌어 날짜, 기간, 순서를 바꿉니다.</li>
+          <li>Me, Work, School처럼 캘린더를 Mode로 나누고, All에서 모아 봅니다.</li>
+          <li>메모와 색상 팔레트가 있고, 모든 내용을 파일로 내보내고 가져올 수 있습니다.</li>
+          <li>오프라인에서도 작동하고 앱으로 설치할 수 있습니다.</li>
+          <li>Mode 하나를 원하는 날짜만 골라 보기 또는 편집 링크로 공유합니다.</li>
+        </ul>
+
+        <h2>Google 로그인을 쓰는 이유</h2>
+        <p>
+          로그인하지 않아도 쓸 수 있고, 그때 일정은 브라우저에만 저장됩니다. Google 로그인은 선택 사항이며 본인을
+          확인하는 데만 씁니다. 그래야 <strong>Cloud sync</strong>로 내 기기들의 캘린더를 똑같이 맞추고, 나만 내 캘린더를
+          공유할 수 있습니다. 지금은 초대된 Google 계정만 Cloud sync를 쓸 수 있습니다.
+        </p>
+        <p>
+          Google에서 이메일 주소와 기본 프로필을 받습니다. Google 캘린더, Gmail, 연락처 등 다른 데이터에는 접근 권한을
+          요청하지 않습니다. 자세한 내용은 <a href="./privacy.html#ko">개인정보처리방침</a>에 있습니다.
+        </p>
+        <p>공유 링크를 여는 사람은 로그인할 필요가 없습니다.</p>
+      </section>
+    </main>
+
+    <footer>
+      <a href="./">Calendar</a>
+      <a href="./privacy.html">Privacy Policy</a>
+      <a href="./terms.html">Terms of Service</a>
+      <a href="https://github.com/Kimtona/calendar" rel="noopener noreferrer">Source code</a>
+    </footer>
+  </body>
+</html>

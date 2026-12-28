@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Keep this page true: change it together with what the app stores or sends. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="description" content="What data Mini Calendar handles, and why." />
+    <meta name="theme-color" content="#fdfdfd" />
+    <link rel="icon" href="./favicon.png" sizes="48x48" type="image/png" />
+    <link rel="icon" href="./icon.svg" sizes="any" type="image/svg+xml" />
+    <link rel="stylesheet" href="./pages.css" />
+    <title>Privacy Policy – Mini Calendar</title>
+  </head>
+  <body>
+    <header>
+      <a class="home" href="./about.html"><img src="./icon.svg" alt="" />Mini Calendar</a>
+      <a href="#ko" lang="ko">한국어</a>
+    </header>
+
+    <main>
+      <section id="en">
+        <h1>Privacy Policy</h1>
+        <p class="muted">Effective December 28, 2026</p>
+        <p>
+          Mini Calendar is a free, non-commercial project run by one person, <a
+            href="https://github.com/Kimtona"
+            rel="noopener noreferrer"
+            >Kimtona</a
+          >. This page explains what data it handles and why. There are no ads and no analytics, and nothing is sold.
+        </p>
+
+        <h2>Without signing in</h2>
+        <p>
+          Your modes, events, notes and settings are stored in your browser (local storage) and are not sent to our
+          server. Clearing the browser’s data for this site deletes them.
+        </p>
+
+        <h2>Google user data</h2>
+        <p>Signing in with Google is optional. It happens when you choose Cloud sync and continue with Google.</p>
+        <ul>
+          <li>
+            <strong>What we access.</strong> Your email address, whether Google has verified it, your name, the address of
+            your profile picture, and your Google account ID. We do not ask for access to Google Calendar, Gmail, contacts
+            or any other Google data.
+          </li>
+          <li>
+            <strong>How we use it.</strong> To recognize you on each of your devices, to check that your account may use
+            Cloud sync, and to show you which account is signed in. Your name and picture are part of what Google sends,
+            but the app does not use them.
+          </li>
+          <li>
+            <strong>Where it is stored.</strong> In the project’s database at Supabase, and in your own browser while you
+            are signed in. The browser can also hold the short-lived token that Google issues for the sign-in. The app does
+            not use it to request anything.
+          </li>
+          <li>
+            <strong>Who it is shared with.</strong> Nobody except Supabase, which runs the database and the sign-in for
+            us. People you share a calendar with do not get your name, email address or picture.
+          </li>
+        </ul>
+        <p>
+          We do not sell Google user data, use it for advertising, or use it to train AI models. Mini Calendar’s use of
+          information received from Google APIs adheres to the
+          <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer"
+            >Google API Services User Data Policy</a
+          >, including the Limited Use requirements.
+        </p>
+
+        <h2>Cloud sync</h2>
+        <p>
+          While you are signed in, your modes (name, color, palette) and their events (title, dates, note, color, order)
+          are also stored in the database, so that your other devices can get them. They stay private until you share a
+          mode. They are not end-to-end encrypted, so the operator could technically read them.
+        </p>
+
+        <h2>Shared links</h2>
+        <p>
+          <strong>If you create a link,</strong> anyone who has it can see the mode’s name and colors and the events on the
+          dates you chose. They see notes only if you included them, and can change events only if you allowed it. The link
+          works until you turn it off.
+        </p>
+        <p>
+          <strong>If you open a link,</strong> your browser gets an anonymous account, which is a random ID without a name or
+          email address. The server keeps which link you opened, when you opened it first and last, and the changes you make
+          in that calendar. Your own calendar is not sent.
+        </p>
+        <p>
+          The first time a browser opens a link, Cloudflare Turnstile checks that a person is using it. For this, Cloudflare
+          receives technical data such as the IP address and details of the browser. It does not receive the link or any
+          events.
+        </p>
+
+        <h2>Technical data and service providers</h2>
+        <p>
+          The app itself sets no cookies. These companies run parts of it, and may record technical data such as IP address,
+          browser type and time to operate and protect their services. Their servers may be in other countries.
+        </p>
+        <ul>
+          <li>
+            GitHub delivers the website. <a
+              href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+              rel="noopener noreferrer"
+              >Privacy statement</a
+            >
+          </li>
+          <li>
+            Supabase runs the database and the sign-in, for Cloud sync and shared links. <a
+              href="https://supabase.com/privacy"
+              rel="noopener noreferrer"
+              >Privacy policy</a
+            >
+          </li>
+          <li>
+            Google signs you in, for Cloud sync. <a href="https://policies.google.com/privacy" rel="noopener noreferrer"
+              >Privacy policy</a
+            >
+          </li>
+          <li>
+            Cloudflare checks for bots when a shared link is opened. <a
+              href="https://www.cloudflare.com/turnstile-privacy-policy/"
+              rel="noopener noreferrer"
+              >Turnstile privacy addendum</a
+            >
+          </li>
+        </ul>
+
+        <h2>How long data is kept, and how to delete it</h2>
+        <ul>
+          <li>Synced modes are kept until you delete them, and your account until you ask us to delete it.</li>
+          <li>
+            Events that you delete, and the events of modes that you delete, are erased from the server after 30 days. The
+            name and color of a deleted mode stay with your account, so that a device that was away for long learns that it
+            is gone.
+          </li>
+          <li>Anonymous accounts are deleted about 60 days after the last visit.</li>
+          <li>Signing out leaves the events on that device. Clear the browser’s data for this site to remove them.</li>
+          <li>
+            You can export everything as a file in the app at any time. To see, correct or delete what the server holds
+            about you, including your account, contact us.
+          </li>
+          <li>
+            You can end Mini Calendar’s access to your Google account at
+            <a href="https://myaccount.google.com/connections" rel="noopener noreferrer">myaccount.google.com/connections</a
+            >. This does not delete what is already stored, so ask us for that too.
+          </li>
+        </ul>
+
+        <h2>Security</h2>
+        <p>
+          Data is encrypted on its way (HTTPS) and where it is stored at Supabase. The server checks for every request
+          whether the account or link may read or change the data. Links contain a long random secret that cannot
+          practically be guessed. No system is perfectly secure, so please keep highly sensitive information out of shared
+          calendars.
+        </p>
+
+        <h2>Changes</h2>
+        <p>
+          If this policy changes, this page and its date change too. If we want to use Google user data in a new way, we will
+          tell you in the app and ask first.
+        </p>
+
+        <h2>Contact</h2>
+        <p>
+          Write to the support email address that Google shows when you select the app’s name on its sign-in screen, or open
+          an issue on <a href="https://github.com/Kimtona/calendar/issues" rel="noopener noreferrer">GitHub</a>. Issues are
+          public, so please leave personal details out of them.
+        </p>
+      </section>
+
+      <section id="ko" lang="ko">
+        <h1>개인정보처리방침</h1>
+        <p class="muted">시행일 2026년 12월 28일</p>
+        <p>
+          Mini Calendar는 개인(<a href="https://github.com/Kimtona" rel="noopener noreferrer">Kimtona</a>)이 운영하는 무료
+          비영리 프로젝트입니다. 어떤 데이터를 왜 다루는지 설명합니다. 광고와 이용 분석이 없고, 데이터를 판매하지 않습니다.
+        </p>
+
+        <h2>로그인하지 않을 때</h2>
+        <p>
+          Mode, 일정, 메모, 설정은 브라우저(LocalStorage)에만 저장되고 서버로 전송되지 않습니다. 이 사이트의 브라우저
+          데이터를 지우면 함께 삭제됩니다.
+        </p>
+
+        <h2>Google 사용자 데이터</h2>
+        <p>Google 로그인은 선택 사항이며, Cloud sync에서 Google로 계속하기를 선택할 때만 이루어집니다.</p>
+        <ul>
+          <li>
+            <strong>받는 데이터.</strong> 이메일 주소와 Google의 확인 여부, 이름, 프로필 사진 주소, Google 계정 ID. Google
+            캘린더, Gmail, 연락처 등 다른 데이터에는 접근 권한을 요청하지 않습니다.
+          </li>
+          <li>
+            <strong>쓰는 목적.</strong> 각 기기에서 본인을 확인하고, Cloud sync를 쓸 수 있는 계정인지 검사하고, 어떤 계정으로
+            로그인했는지 보여 줍니다. 이름과 사진은 Google이 함께 보내지만 앱에서 쓰지 않습니다.
+          </li>
+          <li>
+            <strong>저장하는 곳.</strong> Supabase에 있는 이 프로젝트의 데이터베이스와, 로그인한 동안 본인의 브라우저에
+            저장됩니다. Google이 로그인용으로 발급한 단기 토큰도 브라우저에 잠시 남을 수 있지만, 앱은 이 토큰으로 아무것도
+            요청하지 않습니다.
+          </li>
+          <li>
+            <strong>제공하는 곳.</strong> 데이터베이스와 로그인을 맡는 Supabase 외에는 누구에게도 제공하지 않습니다. 캘린더를
+            공유받은 사람에게 이름, 이메일 주소, 사진은 전달되지 않습니다.
+          </li>
+        </ul>
+        <p>
+          Google 사용자 데이터를 판매하거나 광고 또는 AI 모델 학습에 쓰지 않습니다. Mini Calendar는 Google API에서 받은 정보를
+          제한적 사용(Limited Use) 요건을 포함한
+          <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer"
+            >Google API 서비스 사용자 데이터 정책</a
+          >에 따라 사용합니다.
+        </p>
+
+        <h2>Cloud sync</h2>
+        <p>
+          로그인한 동안에는 다른 기기에서도 볼 수 있도록 Mode(이름, 색, 팔레트)와 일정(제목, 날짜, 메모, 색, 순서)이
+          데이터베이스에도 저장됩니다. 공유하기 전까지는 비공개입니다. 종단간 암호화는 아니어서 운영자가 기술적으로는 내용을 볼
+          수 있습니다.
+        </p>
+
+        <h2>공유 링크</h2>
+        <p>
+          <strong>링크를 만들면</strong> 링크를 가진 누구나 그 Mode의 이름과 색, 선택한 날짜의 일정을 볼 수 있습니다. 메모는
+          포함한 경우에만 보이고, 수정은 허용한 경우에만 할 수 있습니다. 링크는 끌 때까지 작동합니다.
+        </p>
+        <p>
+          <strong>링크를 열면</strong> 브라우저에 익명 계정이 만들어집니다. 이름이나 이메일이 없는 임의의 ID입니다. 서버에는 어떤
+          링크를 열었는지, 처음과 마지막으로 연 때, 그 캘린더에서 수정한 내용이 저장됩니다. 본인의 캘린더는 전송되지 않습니다.
+        </p>
+        <p>
+          브라우저에서 링크를 처음 열 때 Cloudflare Turnstile이 사람인지 확인합니다. 이때 Cloudflare는 IP 주소와 브라우저 정보 같은
+          기술 데이터를 받지만, 공유 링크와 일정은 받지 않습니다.
+        </p>
+
+        <h2>기술 데이터와 서비스 제공 업체</h2>
+        <p>
+          앱 자체는 쿠키를 쓰지 않습니다. 아래 업체들이 일부 기능을 맡으며, 서비스 운영과 보호를 위해 IP 주소, 브라우저 종류,
+          시각 같은 기술 데이터를 기록할 수 있습니다. 서버가 해외에 있을 수 있습니다.
+        </p>
+        <ul>
+          <li>
+            GitHub: 웹사이트 제공.
+            <a
+              href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+              rel="noopener noreferrer"
+              >개인정보 보호정책</a
+            >
+          </li>
+          <li>
+            Supabase: Cloud sync와 공유 링크의 데이터베이스와 로그인.
+            <a href="https://supabase.com/privacy" rel="noopener noreferrer">개인정보 보호정책</a>
+          </li>
+          <li>
+            Google: Cloud sync 로그인.
+            <a href="https://policies.google.com/privacy?hl=ko" rel="noopener noreferrer">개인정보처리방침</a>
+          </li>
+          <li>
+            Cloudflare: 공유 링크를 열 때 자동 프로그램 확인.
+            <a href="https://www.cloudflare.com/turnstile-privacy-policy/" rel="noopener noreferrer"
+              >Turnstile 개인정보 보호 부속서</a
+            >
+          </li>
+        </ul>
+
+        <h2>보관 기간과 삭제</h2>
+        <ul>
+          <li>동기화된 Mode는 직접 삭제할 때까지, 계정은 삭제를 요청할 때까지 보관합니다.</li>
+          <li>
+            삭제한 일정과 삭제한 Mode의 일정은 30일 뒤 서버에서 지워집니다. 삭제한 Mode의 이름과 색은 오래 쓰지 않은 기기에도
+            삭제를 알릴 수 있도록 계정에 남습니다.
+          </li>
+          <li>익명 계정은 마지막 방문 후 약 60일 뒤 삭제됩니다.</li>
+          <li>로그아웃해도 그 기기의 일정은 남습니다. 지우려면 이 사이트의 브라우저 데이터를 삭제하세요.</li>
+          <li>
+            앱에서 언제든 모든 내용을 파일로 내보낼 수 있습니다. 서버에 있는 본인 데이터의 열람, 정정, 삭제와 계정 삭제는 아래
+            연락처로 요청하세요.
+          </li>
+          <li>
+            Google 계정 연결은
+            <a href="https://myaccount.google.com/connections" rel="noopener noreferrer">myaccount.google.com/connections</a
+            >에서 끊을 수 있습니다. 이미 저장된 데이터는 지워지지 않으니 따로 요청하세요.
+          </li>
+        </ul>
+
+        <h2>보안</h2>
+        <p>
+          데이터는 전송할 때(HTTPS)와 Supabase에 저장할 때 암호화됩니다. 서버는 요청마다 계정이나 링크의 권한을 확인합니다.
+          링크에는 사실상 추측할 수 없는 긴 임의 값이 들어 있습니다. 완벽하게 안전한 시스템은 없으니, 매우 민감한 정보는 공유
+          캘린더에 적지 마세요.
+        </p>
+
+        <h2>변경</h2>
+        <p>
+          방침이 바뀌면 이 페이지와 시행일을 고칩니다. Google 사용자 데이터를 새로운 용도로 쓰려면 먼저 앱에서 알리고 동의를
+          받겠습니다.
+        </p>
+
+        <h2>연락처</h2>
+        <p>
+          Google 로그인 화면에서 앱 이름을 누르면 나오는 지원 이메일로 연락하거나,
+          <a href="https://github.com/Kimtona/calendar/issues" rel="noopener noreferrer">GitHub</a>에 이슈를 남겨 주세요.
+          이슈는 공개되니 개인정보는 적지 마세요.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <a href="./">Calendar</a>
+      <a href="./about.html">About</a>
+      <a href="./terms.html">Terms of Service</a>
+    </footer>
+  </body>
+</html>

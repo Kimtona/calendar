@@ -6,7 +6,7 @@
 
 **→ [kimtona.github.io/calendar](https://kimtona.github.io/calendar/)**
 
-![2027년 1월 화면](docs/screenshot.png)
+![2027년 1월 화면](public/screenshot.png)
 
 ## 주요 기능
 
@@ -90,6 +90,8 @@ Mode 하나를 링크로 공유합니다. 링크마다 다음을 따로 정할 �
 - **Android**: Chrome 메뉴 → 홈 화면에 추가
 
 ## 데이터와 개인정보
+
+[개인정보처리방침](https://kimtona.github.io/calendar/privacy.html#ko) · [서비스 약관](https://kimtona.github.io/calendar/terms.html#ko)
 
 로그인하지 않으면 모든 데이터는 사용 중인 브라우저의 LocalStorage에만 저장되고 어디로도 전송되지 않습니다. 서버에 접속하지도 않습니다.
 

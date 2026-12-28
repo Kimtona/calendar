@@ -19,8 +19,8 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 
 [Google Cloud Console](https://console.cloud.google.com/auth/overview)에서 새 프로젝트를 만들고 **Google Auth Platform**을 설정합니다.
 
-1. **Branding**: 앱 이름(예: `Calendar`)과 본인 이메일.
-2. **Audience**: `External`을 고르고 상태는 **Testing**으로 둡니다. **Test users**에 1단계에서 등록한 주소를 추가합니다. Testing 상태에서는 여기 등록한 사람만 Google 로그인을 통과합니다.
+1. **Branding**: 앱 이름 `Mini Calendar`와 본인 이메일. 로그인 화면에 이 이름을 띄우는 방법은 [7단계](#7-google-로그인-화면에-앱-이름-띄우기)에 있습니다.
+2. **Audience**: `External`을 고릅니다. 상태는 **Testing**으로 두어도 됩니다. 이메일과 프로필만 요청하는 앱에는 [Test users 제한이 적용되지 않으므로](https://support.google.com/cloud/answer/15549945), Testing은 다른 사람의 로그인을 막지 못합니다. 막는 일은 1단계의 허용 목록과 3단계의 Hook이 합니다.
 3. **Data Access**: `openid`를 직접 추가하고 `userinfo.email`, `userinfo.profile`이 있는지 확인합니다. Google 캘린더 권한은 필요 없습니다.
 4. **Clients → Create client → Web application**
    - **Authorized JavaScript origins**: `https://kimtona.github.io`
@@ -66,12 +66,34 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 익명 계정을 새로 만들 때만 적용됩니다. Google 로그인, 자동 동기화, 이미 링크를 연 브라우저에는 영향이 없습니다.
 문제가 생기면 여기서 끄면 됩니다. 앱은 켜져 있을 때와 꺼져 있을 때 모두 작동합니다.
 
+## 7. Google 로그인 화면에 앱 이름 띄우기
+
+인증(Brand Verification)을 받기 전에는 로그인 화면에 앱 이름 대신 Supabase 주소가 나옵니다. 로그인 기능에는 영향이 없습니다.
+
+[**Branding**](https://console.cloud.google.com/auth/branding)에 넣을 값입니다.
+
+| 항목 | 값 |
+| --- | --- |
+| App name | `Mini Calendar` (소개 페이지의 이름과 같아야 함) |
+| App logo | [`docs/google-logo.png`](google-logo.png) (120×120) |
+| Application home page | `https://kimtona.github.io/calendar/about.html` |
+| Application privacy policy link | `https://kimtona.github.io/calendar/privacy.html` |
+| Application terms of service link | `https://kimtona.github.io/calendar/terms.html` |
+| Authorized domains | `kimtona.github.io` (`github.io`가 아님) |
+
+캘린더 주소를 홈페이지로 넣지 마세요. [홈페이지는 앱을 설명하고 개인정보처리방침으로 연결되어야 합니다](https://support.google.com/cloud/answer/13807376).
+
+1. [Search Console](https://search.google.com/search-console)에서 Google Cloud 프로젝트 소유자와 **같은 계정**으로 `https://kimtona.github.io/`와 `https://kimtona.github.io/calendar/`를 **URL prefix** 속성으로 추가하고 HTML 파일로 인증합니다. 파일은 각각 `Kimtona.github.io` 저장소의 루트와 이 저장소의 `public/`에 넣고 지우지 않습니다.
+2. **Audience → Publish app**으로 In production으로 바꿉니다. 인증은 이 상태에서만 받을 수 있습니다.
+3. **Branding → Verify Branding**을 누르고, 통과하면 7일 안에 **Publish branding**을 누릅니다.
+
+**`github.io` 주소로는 통과하지 못할 수 있습니다.** Google은 도메인을 [DNS로 인증하라고](https://support.google.com/cloud/answer/13804266) 하는데 `github.io`의 DNS는 바꿀 수 없습니다. 2026년 10월과 12월에 같은 구성이 막혔다는 글([1](https://discuss.google.dev/t/google-oauth-domain-not-found-for-verified-github-pages-domain/404025), [2](https://discuss.google.dev/t/oauth-verification-stuck-homepage-website-is-not-registered-to-you-despite-search-console-verification-github-io-no-trust-safety-email-received/422342))이 있습니다. 확실한 방법은 직접 소유한 도메인에 이 세 페이지를 두는 것입니다.
+
 ## 다른 사람이 용량을 쓰지 못하게 하는 방법
 
 | 단계 | 막는 것 |
 | --- | --- |
 | 앱 | 로그인하지 않은 사람의 데이터는 전송하지 않음 |
-| Google (Testing) | Test users에 없는 계정의 로그인 |
 | 가입 전 검사 (`check_new_user`) | 허용 목록에 없는 계정, 유효한 공유 링크가 없는 익명 계정 생성 |
 | CAPTCHA (Turnstile) | 프로그램으로 익명 계정을 대량 생성 |
 | DB 함수 | 매 요청마다 확인. 허용된 Google 계정만 캘린더와 링크를 만들 수 있음 |

@@ -3,6 +3,7 @@ import { HexInput } from './HexInput'
 import { Popover } from './Popover'
 import { PALETTE_NAMES, PRESETS, type PaletteName } from './colors'
 import type { PaletteSettings } from './data'
+import { canSignIn } from './server'
 
 interface Props {
   settings: PaletteSettings
@@ -71,6 +72,17 @@ export function Settings({ settings, fixed, onPalette, onCustomColors, onImport,
             Export JSON
           </button>
         </div>
+        {/* They describe this site and its server, so a copy without them has nothing to say here. */}
+        {canSignIn && (
+          <p className="about">
+            <a href="./about.html" target="_blank" rel="noopener noreferrer">
+              About
+            </a>
+            <a href="./privacy.html" target="_blank" rel="noopener noreferrer">
+              Privacy
+            </a>
+          </p>
+        )}
         <input
           ref={file}
           type="file"
