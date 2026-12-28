@@ -159,6 +159,8 @@ npm run build   # dist/에 빌드
 
 `main`에 push하면 GitHub Actions가 빌드해서 GitHub Pages에 배포합니다.
 
+코드의 구조와 개발 원칙은 [CLAUDE.md](CLAUDE.md), 현재 개발 상태와 남은 일은 [docs/HANDOFF.md](docs/HANDOFF.md)에 있습니다.
+
 ## 버전
 
 현재 안정 버전은 `v0.9.0`입니다.
