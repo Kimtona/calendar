@@ -25,6 +25,8 @@ interface Props {
   isSelection: boolean
   /** Why it cannot be shared at the moment. */
   obstacle?: string
+  /** Why others do not see everything that is in it. */
+  warning?: string
   /** Not signed in: leads to where that can be done. */
   onSignIn?: () => void
   status: Status | undefined
@@ -140,7 +142,7 @@ function LinkForm(props: {
 }
 
 export function ShareMenu(props: Props) {
-  const { mode, isSelection, obstacle, status, unsent, suggested, onSignIn, onLeave, onClose } = props
+  const { mode, isSelection, obstacle, warning, status, unsent, suggested, onSignIn, onLeave, onClose } = props
   /** The link on screen, 'new' for one that is not made yet, or null for the list. */
   const [page, setPage] = useState<Link | 'new' | null>(null)
   const [draft, setDraft] = useState<LinkOptions | null>(null)
@@ -311,6 +313,7 @@ export function ShareMenu(props: Props) {
                   : 'Only you can see this mode. Whoever gets a link sees what you choose, without signing in.'
                 : 'Loading…'}
         </p>
+        {calendar && warning && <p>{warning}.</p>}
         {!!links?.length && (
           <div className="rows">
             {links.map((link) => (

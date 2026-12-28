@@ -1,4 +1,4 @@
-import { mergePicks, newId, type CalendarData, type CalendarEvent, type Picks, type Selection } from './data'
+import { isMine, mergePicks, newId, type CalendarData, type CalendarEvent, type PickOp, type Picks, type Selection } from './data'
 import { parseHex } from './colors'
 
 /**
@@ -7,10 +7,7 @@ import { parseHex } from './colors'
  */
 
 /** Each says how things should be, so sending one twice does no harm. */
-export type SelectionOp =
-  | { op: 'set'; name?: string; color?: string }
-  | { op: 'pick'; id: string; calendar: string }
-  | { op: 'unpick'; id: string }
+export type SelectionOp = { op: 'set'; name?: string; color?: string } | PickOp
 
 /** The server's answer to sync_selection. */
 export interface SelectionState extends Picks {
@@ -20,8 +17,55 @@ export interface SelectionState extends Picks {
 /** The chosen events, in display order. Only our own can be: others' are theirs to share. */
 export function pickedEvents(data: CalendarData, picks: Iterable<string>): CalendarEvent[] {
   const ids = new Set(picks)
-  const own = new Set(data.modes.filter((m) => !m.sync?.link).map((m) => m.id))
+  const own = new Set(data.modes.filter(isMine).map((m) => m.id))
   return data.events.filter((e) => ids.has(e.id) && own.has(e.mode))
+}
+
+/** Finds what became of an event that was moved here, which the server does not know yet. */
+function currentIds(data: CalendarData): (id: string) => string {
+  const moved = new Map(data.events.flatMap((e) => e.from?.past.map(({ id }) => [id, e.id] as const) ?? []))
+  return (id) => moved.get(id) ?? id
+}
+
+/** `mergePicks` for what the server answers, which can have an event under an id it had before. */
+export function mergeAnswer(data: CalendarData, mine: string[], sent: string[], theirs: string[]): string[] {
+  return [...new Set(mergePicks(mine, sent, theirs).map(currentIds(data)))]
+}
+
+/** What it takes to get from the events that were in a mode or selection before to those in it now. */
+export function pickChanges(
+  data: CalendarData,
+  account: string,
+  before: string[],
+  picks: string[],
+  calendar?: string,
+): PickOp[] {
+  // When an event is moved, the server sees to it that it stays wherever else it was.
+  const current = currentIds(data)
+  const now = new Set(picks.map(current))
+  const ops: PickOp[] = before.filter((id) => !now.has(current(id))).map((id) => ({ op: 'unpick', id }))
+  const known = new Set(before.map(current))
+  const added = picks.filter((id) => !known.has(current(id)))
+  if (!added.length) return ops
+  const calendars = new Map(data.modes.flatMap((m) => (m.sync?.account === account ? [[m.id, m.sync.id]] : [])))
+  // An event that is not here, or not on the server, cannot be sent. It may be some day.
+  for (const { id, mode, from } of pickedEvents(data, added)) {
+    const home = calendars.get(mode)
+    // As long as it belongs to this calendar on the server, it cannot be put into it as well.
+    const isLeaving = calendar && from?.past.some((p) => p.calendar === calendar)
+    if (home && !isLeaving) ops.push({ op: 'pick', id, calendar: home })
+  }
+  return ops
+}
+
+/** Which events are in it once these changes have arrived. */
+export function withPicks(before: string[], ops: { op: string; id?: string }[]): string[] {
+  const picks = new Set(before)
+  for (const { op, id } of ops) {
+    if (op === 'pick') picks.add(id!)
+    else if (op === 'unpick') picks.delete(id!)
+  }
+  return [...picks]
 }
 
 /** Everything that was changed here and has not reached the server. */
@@ -31,30 +75,14 @@ export function selectionChanges(data: CalendarData, { name, color, picks, sync 
   if (name !== base.name || color !== base.color) {
     ops.push({ op: 'set', ...(name !== base.name && { name }), ...(color !== base.color && { color }) })
   }
-  const now = new Set(picks)
-  for (const id of base.picks) if (!now.has(id)) ops.push({ op: 'unpick', id })
-  const before = new Set(base.picks)
-  const added = picks.filter((id) => !before.has(id))
-  if (!added.length) return ops
-  const calendars = new Map(data.modes.flatMap((m) => (m.sync?.account === account ? [[m.id, m.sync.id]] : [])))
-  // An event that is not here, or not on the server, cannot be sent. It may be some day.
-  for (const { id, mode } of pickedEvents(data, added)) {
-    const calendar = calendars.get(mode)
-    if (calendar) ops.push({ op: 'pick', id, calendar })
-  }
-  return ops
+  return [...ops, ...pickChanges(data, account, base.picks, picks)]
 }
 
 /** What the base becomes if these changes arrive and nobody else changes anything. */
 function withOps(base: Picks, ops: SelectionOp[]): Picks {
   let { name, color } = base
-  const picks = new Set(base.picks)
-  for (const op of ops) {
-    if (op.op === 'pick') picks.add(op.id)
-    else if (op.op === 'unpick') picks.delete(op.id)
-    else ({ name = name, color = color } = op)
-  }
-  return { ...base, name, color, picks: [...picks] }
+  for (const op of ops) if (op.op === 'set') ({ name = name, color = color } = op)
+  return { ...base, name, color, picks: withPicks(base.picks, ops) }
 }
 
 const patch = (data: CalendarData, id: string, change: (selection: Selection) => Selection): CalendarData => ({
@@ -80,7 +108,7 @@ export function integrateSelection(data: CalendarData, id: string, ops: Selectio
       ...s,
       name: s.name === sent.name ? base.name : s.name,
       color: s.color === sent.color ? base.color : s.color,
-      picks: mergePicks(s.picks, sent.picks, base.picks),
+      picks: mergeAnswer(data, s.picks, sent.picks, base.picks),
       sync: { ...s.sync!, base, shared: state.shared },
     }
   })

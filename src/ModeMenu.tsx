@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { ALL, ME, isMine, isShared, newId, takesAll, type CalendarEvent, type Mode, type Selection } from './data'
+import { ALL, ME, isMine, isShared, modesOf, newId, takesAll, type CalendarEvent, type Mode, type Selection } from './data'
 import { hasServer, tokenIn } from './server'
 
 export const NAME_LENGTH = 30
@@ -56,7 +56,7 @@ export function ModeMenu(props: Props) {
     const used = new Set(modes.map((m) => m.color))
     const color = colors.find((c) => !used.has(c)) ?? colors[modes.length % colors.length]!
     const { palette, customColors } = template
-    const draft = { id: newId(), name: '', color, palette, customColors, activeSlot: 0 }
+    const draft = { id: newId(), name: '', color, picks: [], palette, customColors, activeSlot: 0 }
     setPage({ name: 'edit', draft, isNew: true })
   }
 
@@ -77,8 +77,11 @@ export function ModeMenu(props: Props) {
     onClose()
   }
 
+  /** The events that are in this mode and no other. The rest stays where else it is. */
+  const onlyIn = (mode: Mode) => events.filter((e) => e.mode === mode.id && modesOf(modes, e).length === 1)
+
   function askToDelete(mode: Mode) {
-    if (!isShared(mode) && !events.some((e) => e.mode === mode.id)) return onDelete(mode, null)
+    if (!isShared(mode) && !onlyIn(mode).length) return onDelete(mode, null)
     // Events must not end up in front of other people just because nobody looked at the default.
     const personal = modes.find((m) => m.id !== mode.id && !isShared(m))
     setPage({ name: 'delete', mode, moveTo: personal?.id ?? ALL })
@@ -192,7 +195,8 @@ export function ModeMenu(props: Props) {
 
     if (page.name === 'delete') {
       const { mode, moveTo } = page
-      const count = events.filter((e) => e.mode === mode.id).length
+      const count = onlyIn(mode).length
+      const staying = events.filter((e) => modesOf(modes, e).some((m) => m.id === mode.id)).length - count
       const others = modes.filter((m) => m.id !== mode.id && takesAll(m))
       return (
         <div>
@@ -214,6 +218,12 @@ export function ModeMenu(props: Props) {
                 onChange={(value) => setPage({ ...page, moveTo: value })}
               />
             </label>
+            {staying > 0 && (
+              <p className="hint">
+                {staying} {count ? 'more' : staying === 1 ? 'event' : 'events'}{' '}
+                {staying === 1 ? 'is in another mode too and stays' : 'are in other modes too and stay'} there.
+              </p>
+            )}
           </div>
           <div className="actions">
             <button type="button" className="text-button" onClick={() => setPage({ name: 'list' })}>

@@ -2,7 +2,7 @@ import { createClient, isAuthRetryableFetchError, type SupabaseClient } from '@s
 import { confirmHuman, type Asking } from './captcha'
 import { readDays, type Days, type Mode, type Role, type Selection } from './data'
 import { formatDay } from './dates'
-import type { State } from './merge'
+import type { Moved, State } from './merge'
 import type { SelectionOp, SelectionState } from './selections'
 
 declare const __SERVER__: { url: string; key: string; siteKey: string }
@@ -28,9 +28,12 @@ const TIMEOUT = 20_000
 export async function exclusively<T>(name: string, run: () => Promise<T>): Promise<T> {
   if (!navigator.locks) return run()
   let started = false
+  const asked = Date.now()
   try {
-    return await navigator.locks.request(name, { signal: AbortSignal.timeout(TIMEOUT) }, () => {
+    return await navigator.locks.request(name, { signal: AbortSignal.timeout(TIMEOUT) }, async () => {
       started = true
+      // Another window has just done this. What it saved can take a moment to arrive here.
+      if (Date.now() - asked > 20) await new Promise((resolve) => setTimeout(resolve, 100))
       return run()
     })
   } catch (error) {
@@ -165,7 +168,7 @@ async function callAsOwner<T>(name: string, args: Record<string, unknown> = {}):
   return call<T>(asOwner(), name, args)
 }
 
-export type Answer = ({ access: true } & State) | { access: false; deleted?: boolean }
+export type Answer = ({ access: true } & State) | { access: false; deleted?: boolean; moved?: Moved }
 
 export interface Listed {
   id: string
@@ -178,8 +181,11 @@ export interface Listed {
 export const listCalendars = () =>
   callAsOwner<
     | { allowed: false }
-    /** Without `selections`, the database is from before there were any. */
-    | { allowed: true; calendars: Listed[]; selections?: Listed[] }
+    /**
+     * Without `selections`, the database is from before there were any. The same goes for
+     * `picks` and events in several modes.
+     */
+    | { allowed: true; calendars: Listed[]; selections?: Listed[]; picks?: boolean }
   >('list_calendars')
 
 /** Null if another device has made one since we last looked: then `known` is not all of them. */
@@ -199,8 +205,13 @@ export const createCalendar = (
     p_ops: ops,
   })
 
-export const deleteCalendar = (calendar: string, deleted: boolean) =>
-  callAsOwner('delete_calendar', { p_calendar: calendar, p_deleted: deleted })
+/** `removed`: false to bring it back, or the calendar for what is in no other one. */
+export const deleteCalendar = (calendar: string, removed: boolean | string) =>
+  callAsOwner('delete_calendar', {
+    p_calendar: calendar,
+    p_deleted: removed !== false,
+    ...(typeof removed === 'string' && { p_move_to: removed }),
+  })
 
 export const syncCalendar = (calendar: string, since: number, op: string | null, ops: unknown[]) =>
   callAsOwner<Answer>('sync_calendar', { p_calendar: calendar, p_since: since, p_op: op, p_ops: ops })

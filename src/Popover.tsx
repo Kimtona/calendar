@@ -63,6 +63,8 @@ export function Popover({ label, anchor, align = 'start', onDismiss, onEscape, c
       aria-label={label}
       onPointerDown={(e) => e.target === e.currentTarget && onDismiss()}
       onCancel={(e) => {
+        // In React this also arrives from a popover opened inside this one.
+        if (e.target !== e.currentTarget) return
         e.preventDefault()
         onEscape()
       }}

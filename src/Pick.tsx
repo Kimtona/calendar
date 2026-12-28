@@ -11,6 +11,12 @@ export const Chevron = () => (
   </svg>
 )
 
+export const Check = () => (
+  <svg className="check" viewBox="0 0 16 16" aria-hidden>
+    <path d="m3.5 8.5 3 3 6-6.5" />
+  </svg>
+)
+
 /** The system's own select, laid invisibly over text that matches the rest of the form. */
 export function Pick({ label, value, options, onChange }: Props) {
   const chosen = options.find((o) => o.value === value)

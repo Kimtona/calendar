@@ -119,14 +119,14 @@ From now on, every change you commit to `main` is published by itself.
 
 ## 5. Set up the database
 
-The database rules are in two SQL files. You run each of them once, in this order.
+The database rules are in three SQL files. You run each of them once, in this order.
 
 1. In your fork, open [`supabase/migrations`](../supabase/migrations) and then the first file, `20261227000000_sync_and_sharing.sql`. Copy all of it with the copy icon (**Copy raw file**).
 2. In your Supabase project, open the [**SQL Editor**](https://supabase.com/dashboard/project/_/sql/new), paste it and choose **Run**. If the editor warns about deleting data, you can continue: the script contains clean-up rules, and your database is still empty.
 
    It worked if the result is a single number under `schedule`. Do not run the file again. A second run stops with `relation "cloud_users" already exists` and changes nothing.
 
-3. Do the same with the second file, `20261228000000_selections.sql`, in a new query. It worked if the result is **Success. No rows returned**.
+3. Do the same with the second file, `20261228000000_selections.sql`, and the third, `20261228120000_several_modes.sql`, each in a new query. Both worked if the result is **Success. No rows returned**.
 4. Open a new query and run this check. Every row must say `true`.
 
    ```sql
@@ -143,7 +143,10 @@ The database rules are in two SQL files. You run each of them once, in this orde
           has_function_privilege('supabase_auth_admin', 'public.check_new_user(jsonb)', 'execute')
    union all
    select 'Clean-up runs every day',
-          exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active);
+          exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active)
+   union all
+   select 'All files were run',
+          to_regprocedure('private.picked_events(public.share_links)') is not null;
    ```
 
 5. Allow your own Google account. Write the address in lower case, and run it here only: it does not belong in your repository.
@@ -333,7 +336,7 @@ Checked in December 2026. The linked pages have the current numbers.
 | Cloudflare | [20 widgets, unlimited checks](https://developers.cloudflare.com/turnstile/plans/) | One widget is enough |
 | GitHub Pages | [100 GB traffic a month, no commercial services](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | With a free account the repository has to stay public |
 
-The app has limits of its own: 5,000 events and 1,000,000 characters per mode, 20 links per mode, 200 people per link. A mode made with **Shared** can hold up to 5,000 chosen events.
+The app has limits of its own: 5,000 events and 1,000,000 characters per mode, 20 links per mode, 200 people per link. A mode can also hold up to 5,000 events that belong to other modes, and so can one made with **Shared**.
 
 As long as you stay on the free plans, going over a limit does not cost money. The service is restricted instead.
 

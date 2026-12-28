@@ -4,21 +4,28 @@ import {
   mapEvents,
   mergeContent,
   mergeNote,
+  modesOf,
+  moveToMode,
   newId,
   readDays,
+  readIds,
   readPalette,
   readShared,
   sameContent,
+  setPicks,
+  settle,
   type Base,
   type CalendarData,
   type CalendarEvent,
   type Mode,
   type Op,
+  type Origin,
   type Role,
   type SharedEvent,
 } from './data'
 import { parseHex } from './colors'
 import { formatDay } from './dates'
+import { mergeAnswer, pickChanges, withPicks } from './selections'
 
 /**
  * Modes on the server are kept as two versions: what it last confirmed (`sync.base`)
@@ -27,6 +34,9 @@ import { formatDay } from './dates'
  */
 
 const GAP = 1024
+
+/** The server answers with this many digits, so more would look different on other devices. */
+const round = (key: number) => Number(key.toPrecision(15))
 
 const inOrder = (a: string, x: number, b: string, y: number) => x < y || (x === y && a < b)
 
@@ -96,7 +106,7 @@ export function sortKeys(
     const below = end < ids.length ? known.get(ids[end]!) : undefined
     const from = above ?? (below === undefined ? 0 : below - GAP * (count + 1))
     const step = above !== undefined && below !== undefined ? (below - above) / (count + 1) : GAP
-    for (let k = 0; k < count; k++) keys.set(ids[i + k]!, from + step * (k + 1))
+    for (let k = 0; k < count; k++) keys.set(ids[i + k]!, round(from + step * (k + 1)))
     i = end - 1
   }
 
@@ -128,7 +138,11 @@ function orderOf(data: CalendarData, mode: Mode): Map<string, number> {
     const events = data.events.filter((e) => ids.has(e.mode))
     keys = sortKeys(
       events.map((e) => e.id),
-      new Map(modes.flatMap((m) => m.sync!.base.events.map((e) => [e.id, e.sort] as const))),
+      new Map([
+        ...modes.flatMap((m) => m.sync!.base.events.map((e) => [e.id, e.sort] as const)),
+        // One that was moved keeps its place in the list.
+        ...events.flatMap((e) => (e.from?.was ? [[e.id, e.from.was.sort] as const] : [])),
+      ]),
       new Set(events.flatMap((e) => (e.cut ? [e.id] : []))),
     )
     known.set(group, keys)
@@ -149,9 +163,31 @@ const wire = (e: SharedEvent) => ({
   sort: e.sort,
 })
 
+type Wire = ReturnType<typeof wire>
+
+/** What is different in `now`. */
+function difference(was: Wire, now: Wire): Partial<Wire> {
+  const changed: Partial<Wire> = {}
+  if (now.title !== was.title) changed.title = now.title
+  if (now.note !== was.note) changed.note = now.note
+  if (now.start !== was.start || now.end !== was.end) {
+    changed.start = now.start
+    changed.end = now.end
+  }
+  if (now.color !== was.color) changed.color = now.color
+  if (now.sort !== was.sort) changed.sort = now.sort
+  return changed
+}
+
+/** Tells the server which event this was, and what is not the same about it any more. */
+const origin = ({ past, was }: Origin, now: Wire) => ({
+  from: past,
+  ...(was && { was: difference(now, wire(was)) }),
+})
+
 /** Everything that was changed here and has not reached the server. */
 export function changes(data: CalendarData, mode: Mode): Op[] {
-  const { base, role } = mode.sync!
+  const { base, role, account } = mode.sync!
   // Nothing is fetched yet, so there is nothing to compare with.
   if (role === 'viewer' || !base.rev) return []
   const ops: Op[] = []
@@ -168,28 +204,28 @@ export function changes(data: CalendarData, mode: Mode): Op[] {
   const events = eventsOf(data, mode)
   const before = byId(base.events)
   const keys = orderOf(data, mode)
+  // One that was moved while it was on its way to the server has to arrive there first.
+  const underway = new Set(
+    data.modes
+      .filter((m) => m.sync && m.id !== mode.id)
+      .flatMap(({ sync }) => sync!.sending?.ops.flatMap((op) => (op.op === 'add' ? [`${sync!.id} ${op.id}`] : [])) ?? []),
+  )
   for (const event of events) {
+    if (event.from?.past.some((p) => underway.has(`${p.calendar} ${p.id}`))) continue
     const now = wire({ ...event, sort: keys.get(event.id)! })
     const known = before.get(event.id)
-    if (!known) {
-      ops.push({ op: 'add', ...now })
+    if (!known || event.from) {
+      ops.push({ op: 'add', ...now, ...(event.from && origin(event.from, now)) })
       continue
     }
-    const was = wire(known)
-    const edit: Partial<typeof now> = {}
-    if (now.title !== was.title) edit.title = now.title
-    if (now.note !== was.note) edit.note = now.note
-    if (now.start !== was.start || now.end !== was.end) {
-      edit.start = now.start
-      edit.end = now.end
-    }
-    if (now.color !== was.color) edit.color = now.color
-    if (now.sort !== was.sort && !event.cut) edit.sort = now.sort
-    if (Object.keys(edit).length) ops.push({ op: 'edit', id: event.id, ...edit })
+    const { sort, ...edit } = difference(wire(known), now)
+    const moved = sort !== undefined && !event.cut
+    if (moved || Object.keys(edit).length) ops.push({ op: 'edit', id: event.id, ...edit, ...(moved && { sort }) })
   }
-  const here = new Set(events.map((e) => e.id))
+  // One that was moved is deleted here by the server, together with adding it where it is now.
+  const here = new Set([...events.map((e) => e.id), ...data.events.flatMap((e) => e.from?.past.map((p) => p.id) ?? [])])
   for (const { id } of base.events) if (!here.has(id)) ops.push({ op: 'del', id })
-  return ops
+  return account && base.picks ? [...ops, ...pickChanges(data, account, base.picks, mode.picks, mode.sync!.id)] : ops
 }
 
 /** What the base becomes if these changes arrive and nobody else changes anything. */
@@ -203,14 +239,17 @@ function withOps(base: Base, ops: Op[]): Base {
       if (op.palette) ({ palette, customColors } = op.palette)
     } else if (op.op === 'del') {
       events.delete(op.id)
-    } else {
+    } else if (op.op === 'add' || op.op === 'edit') {
       const known = events.get(op.id)
       const event = readShared({ ...(op.op === 'edit' && known && wire(known)), ...op })
       if (event) events.set(op.id, event)
     }
   }
-  return { ...base, name, color, palette, customColors, events: [...events.values()] }
+  const picks = base.picks && withPicks(base.picks, ops)
+  return { ...base, name, color, palette, customColors, events: [...events.values()], picks }
 }
+
+export type Moved = Record<string, [calendar: string, id: string]>
 
 /** The server's answer to sync_calendar and sync_link. */
 export interface State {
@@ -228,10 +267,14 @@ export interface State {
   /** True when `events` is everything there is, not just what is new. */
   full: boolean
   events: unknown[]
+  /** Our own calendar: the events of others that are in it too, always all of them. */
+  picks?: string[]
   /** The changes were refused, because the link only allows viewing. */
   denied?: boolean
   /** Events we edited that somebody had deleted. */
   lost?: string[]
+  /** Our own calendar: events that were moved to another one, and their calendar and id now. */
+  moved?: Moved
   /** Events we may not change, or not like that, because of the days that are shared. */
   refused?: string[]
 }
@@ -252,6 +295,137 @@ function withState(base: Base, state: State, exclude: Set<string>): Base {
     palette,
     customColors,
     events: [...events.values()],
+    ...(state.picks && { picks: readIds(state.picks) }),
+  }
+}
+
+/** Whether the server has still to be told that this event was moved. */
+function isMoving(event: CalendarEvent, sent: Op[]): boolean {
+  if (!event.from) return false
+  const told = sent.find((op) => op.op === 'add' && op.id === event.id)
+  return !(told?.op === 'add' && JSON.stringify(told.from) === JSON.stringify(event.from.past))
+}
+
+/** Puts new ids in place of old ones wherever they are referred to, here and as the server knows it. */
+function repoint(data: CalendarData, ids: Map<string, string>): CalendarData {
+  if (!ids.size) return data
+  const homes = new Map(data.events.map((e) => [e.id, e.mode]))
+  const turn = (picks: string[], id: string) =>
+    picks.some((p) => ids.has(p))
+      ? [...new Set(picks.map((p) => ids.get(p) ?? p))].filter((p) => homes.get(p) !== id)
+      : picks
+  return {
+    ...data,
+    modes: data.modes.map((m) => {
+      const base = m.sync?.base
+      const sync = base?.picks ? { ...m.sync!, base: { ...base, picks: turn(base.picks, m.id) } } : m.sync
+      return { ...m, picks: turn(m.picks, m.id), ...(sync && { sync }) }
+    }),
+    selections: data.selections.map((s) => ({
+      ...s,
+      picks: turn(s.picks, s.id),
+      ...(s.sync && { sync: { ...s.sync, base: { ...s.sync.base, picks: turn(s.sync.base.picks, s.id) } } }),
+    })),
+  }
+}
+
+/** The server has these changes, so it knows of the moves among them. */
+function confirmMoves(data: CalendarData, calendar: string, sent: Op[]): CalendarData {
+  const moves = sent.flatMap((op) => (op.op === 'add' && op.from ? [{ id: op.id, past: op.from }] : []))
+  if (!moves.length) return data
+  const here = byId(data.events)
+  const ids = new Map<string, string>()
+  const undone = new Map<string, string>()
+  for (const { id, past } of moves) for (const p of past) (here.has(id) ? ids : undone).set(p.id, id)
+  const events = data.events.map((e) => {
+    if (e.from && !isMoving(e, sent)) {
+      const { from: _, ...event } = e
+      return event
+    }
+    // It was moved back before the server had heard of the move at all.
+    const id = !e.from && undone.get(e.id)
+    return id ? { ...e, from: { past: [{ id, calendar }] } } : e
+  })
+  // The server has deleted it where it was. Doing it again could hit one that was brought back.
+  const left = new Set(moves.flatMap(({ past }) => past.map((p) => `${p.calendar} ${p.id}`)))
+  const modes = data.modes.map((m) => {
+    if (!m.sync || m.sync.id === calendar) return m
+    const known = m.sync.base.events.filter((e) => !left.has(`${m.sync!.id} ${e.id}`))
+    return known.length === m.sync.base.events.length
+      ? m
+      : { ...m, sync: { ...m.sync, base: { ...m.sync.base, events: known } } }
+  })
+  return repoint({ ...data, modes, events }, ids)
+}
+
+/**
+ * Events that another device has moved from this mode to another one of ours. What was changed
+ * about them here goes on in their new place. If they have not arrived there yet, they stay
+ * for now: `missing` says in which calendars to look.
+ */
+export function forward(data: CalendarData, mode: Mode, sent: Op[], state: Pick<State, 'moved' | 'lost'>) {
+  const moved = new Map<string, string>()
+  const missing = new Map<string, string>()
+  const edits = new Map<string, (event: CalendarEvent) => CalendarEvent>()
+  const places = state.moved ?? {}
+  const { base } = mode.sync!
+  const [known, asSent] = [byId(base.events), byId(withOps(base, sent).events)]
+  const modes = new Map(data.modes.map((m) => [m.id, m]))
+  for (const event of eventsOf(data, mode)) {
+    if (!places[event.id] || isMoving(event, sent)) continue
+    const [calendar, id] = places[event.id]!
+    // It can have been moved on from there, here.
+    const now = data.events.find((e) => e.id === id) ?? data.events.find((e) => e.from?.past.some((p) => p.id === id))
+    const was = (state.lost?.includes(event.id) ? known : asSent).get(event.id)
+    if (now) {
+      moved.set(event.id, now.id)
+      const to = modes.get(now.mode)!
+      if (was && !sameContent(event, was)) {
+        const before = moveToMode({ ...was, mode: mode.id }, mode, to)
+        edits.set(now.id, (e) => mergeContent(moveToMode(event, mode, to), before, e))
+      }
+    } else if (calendar === mode.sync!.id) {
+      moved.set(event.id, id) // it comes with this very answer
+    } else if (!data.modes.some((m) => m.sync?.id === calendar && m.sync.base.events.some((e) => e.id === id))) {
+      missing.set(event.id, calendar)
+    }
+  }
+  if (!moved.size) return { data, moved, missing }
+
+  const here = byId(data.events)
+  // Those that come with this answer only get their new id, and so do the ones to compare with.
+  const rename = <T extends { id: string }>(e: T): T => {
+    const id = moved.get(e.id)
+    return id && !here.has(id) ? { ...e, id } : e
+  }
+  const next = {
+    ...data,
+    modes: data.modes.map((m) =>
+      m.id === mode.id ? { ...m, sync: { ...m.sync!, base: { ...base, events: base.events.map(rename) } } } : m,
+    ),
+    events: data.events.flatMap((e) => (here.has(moved.get(e.id)!) ? [] : [edits.get(e.id)?.(e) ?? rename(e)])),
+  }
+  return { data: repoint(next, moved), moved, missing }
+}
+
+/**
+ * The answer without what it says about these events, so that the server will say it again. A
+ * change that came too late for the old place counts as not sent: it is still to be made in the
+ * new one.
+ */
+export function withhold(
+  state: State,
+  base: Base,
+  sent: Op[],
+  ids: { has: (id: string) => boolean; size: number },
+): { state: State; sent: Op[] } {
+  if (!ids.size) return { state, sent }
+  const arrived = sent.filter((op) => !(op.op === 'edit' && ids.has(op.id) && state.lost?.includes(op.id)))
+  const others = state.events.filter((raw) => !(isRecord(raw) && ids.has(String(raw.id))))
+  const kept = withOps(base, arrived).events.filter((e) => ids.has(e.id))
+  return {
+    state: { ...state, rev: Math.min(state.rev, base.rev), events: [...others, ...kept.map(wire)] },
+    sent: arrived,
   }
 }
 
@@ -275,9 +449,10 @@ export function integrate(
   const taken = new Set(data.events.filter((e) => elsewhere.has(e.mode)).map((e) => e.id))
   const base = withState(sync.base, state, taken)
   const theirs = byId(base.events)
-  const { events: rest, selections } = mapEvents(data, (e) =>
+  const { events: rest, modes: known, selections } = mapEvents(data, (e) =>
     e.mode !== mode.id && theirs.has(e.id) ? { ...e, id: newId() } : e,
   )
+  const { picks } = known.find((m) => m.id === mode.id)!
 
   // Compare with what we sent, not with the old base, or our own changes would look new.
   const sentBase = withOps(sync.base, sent)
@@ -287,26 +462,29 @@ export function integrate(
   const asSent: Mode = { ...mode, sync: { ...sync, base: sentBase } }
   const keys = orderOf({ ...data, modes: data.modes.map((m) => (m.id === mode.id ? asSent : m)) }, asSent)
 
-  const merged: SharedEvent[] = []
+  const merged: Omit<Placed, 'mode'>[] = []
   const lost: CalendarEvent[] = []
   for (const event of base.events) {
     const here = mine.get(event.id)
     const was = before.get(event.id)
+    const from = here?.from && { from: here.from }
     if (readOnly || (!here && !was)) merged.push(event)
     else if (here && !was) {
       // Both sides have it without knowing of each other. No note may get lost.
       const note = mergeNote(here.note, '', event.note)
-      merged.push({ ...event, ...(note && { note }) })
+      merged.push({ ...event, ...(note && { note }), ...from })
     } else if (here && was) {
       const key = keys.get(event.id)!
-      merged.push({ ...mergeContent(here, was, event), sort: key === was.sort ? event.sort : key })
+      // One that is cut off is not ours to move, even if others around it were.
+      const stays = key === was.sort || event.cut
+      merged.push({ ...mergeContent(here, was, event), sort: stays ? event.sort : key, ...from })
     }
     // Otherwise it was deleted here, which is still to be sent.
   }
   for (const event of local) {
     if (theirs.has(event.id)) continue
     const was = before.get(event.id)
-    if (!was && !readOnly) merged.push({ ...event, sort: keys.get(event.id)! })
+    if ((!was || isMoving(event, sent)) && !readOnly) merged.push({ ...event, sort: keys.get(event.id)! })
     else if (state.lost?.includes(event.id) || (was && !sameContent(event, was))) lost.push(event)
   }
 
@@ -319,6 +497,9 @@ export function integrate(
     name: owns && mode.name !== sentBase.name ? mode.name : base.name,
     // In the modes of someone who came with a link, the dot is theirs to choose.
     color: owns ? (mode.color !== sentBase.color ? mode.color : base.color) : mode.color,
+    picks: base.picks
+      ? mergeAnswer(data, picks, sentBase.picks ?? [], base.picks).filter((id) => !mine.has(id))
+      : picks,
     palette: paletteFrom.palette,
     customColors: paletteFrom.customColors,
     sync: {
@@ -330,12 +511,13 @@ export function integrate(
         : { shared: state.shared === true }),
     },
   }
-  const modes = data.modes.map((m) => (m.id === mode.id ? next : m))
+  const modes = known.map((m) => (m.id === mode.id ? next : m))
   const others = new Set(orderedWith(data, mode).map((m) => m.id))
   others.delete(mode.id)
   const wanted: Placed[] = merged.map((e) => ({ ...e, mode: mode.id }))
   for (const e of rest) if (others.has(e.mode)) wanted.push({ ...e, sort: keys.get(e.id)! })
-  return { data: { ...data, modes, selections, events: arrange(rest, others.add(mode.id), wanted) }, lost }
+  const result = { ...data, modes, selections, events: arrange(rest, others.add(mode.id), wanted) }
+  return { data: confirmMoves(result, sync.id, sent), lost }
 }
 
 type Placed = CalendarEvent & { sort: number }
@@ -366,7 +548,8 @@ function arrange(events: CalendarEvent[], modes: Set<string>, wanted: Placed[]):
       if (!modes.has(e.mode)) return [e]
       const event = stays.has(e.id) && next.get(e.id)
       if (!event) return []
-      return [sameContent(e, event) && e.mode === event.mode ? e : event, ...following.get(e.id)!]
+      const same = sameContent(e, event) && e.mode === event.mode && !e.from === !event.from
+      return [same ? e : event, ...following.get(e.id)!]
     }),
   ]
 }
@@ -421,7 +604,7 @@ export function connect(
       role: 'owner',
       account,
       // The same as in the mode, so that name and palette count as unchanged here.
-      base: { ...mode, rev: 0, events: [] },
+      base: { ...mode, rev: 0, events: [], picks: undefined },
       shared: state.shared === true,
     },
   })
@@ -434,7 +617,7 @@ export function connect(
     if (partner.has(remote.key)) continue
     const { name, color, palette } = remote.state
     const settings = readPalette(isRecord(palette) ? palette : {})
-    modes.push(connected({ id: remote.key, name, color, ...settings, activeSlot: 0 }, remote))
+    modes.push(connected({ id: remote.key, name, color, picks: [], ...settings, activeSlot: 0 }, remote))
   }
 
   // Which event is which: by id, or by content for events that were entered on both devices.
@@ -475,17 +658,24 @@ export function connect(
   return { data: result, renamed, both }
 }
 
-/** What it takes to put a local mode on the server, and to connect it once that has worked. */
-export function upload(data: CalendarData, mode: Mode, account: string, id: string) {
+/**
+ * What it takes to put a local mode on the server, and to connect it once that has worked.
+ * `several`: the server knows that events can be in several modes.
+ */
+export function upload(data: CalendarData, mode: Mode, account: string, id: string, several: boolean) {
   const { name, color, palette, customColors } = mode
-  const base: Base = { rev: 1, name, color, palette, customColors, events: [] }
+  const base: Base = { rev: 1, name, color, palette, customColors, events: [], ...(several && { picks: [] }) }
   const connected = (m: Mode, base: Base): Mode => ({ ...m, sync: { id, role: 'owner', account, base } })
   const withBase = (data: CalendarData, base: Base) => ({
     ...data,
     modes: data.modes.map((m) => (m.id === mode.id && !m.sync ? connected(m, base) : m)),
   })
   const ops = changes(withBase(data, base), connected(mode, base))
-  return { ops, done: (data: CalendarData, rev: number) => withBase(data, { ...withOps(base, ops), rev }) }
+  // What others changed about a moved event is in it now, so everything has to be fetched then.
+  const isMerged = ops.some((op) => op.op === 'add' && op.from)
+  const done = (data: CalendarData, rev: number) =>
+    confirmMoves(withBase(data, { ...withOps(base, ops), rev: isMerged ? 0 : rev }), id, ops)
+  return { ops, done }
 }
 
 /** Lets go of an account that is not the one in use. Its modes stay here as local ones. */
@@ -497,7 +687,8 @@ export function disconnect(data: CalendarData, account: string): CalendarData {
     return local
   })
   const selections = data.selections.map(({ sync: _, ...local }) => local)
-  return { ...data, modes, selections, removals: {} }
+  const events = data.events.map(({ from: _, ...event }) => event)
+  return { ...data, modes, events, selections, removals: {} }
 }
 
 /** What the server takes; a file from elsewhere can have any id. */
@@ -541,13 +732,21 @@ export function keepUnsent(
   })
   if (!unsent.length) return { data, kept: 0 }
   const { sync: _, ...personal } = mode
-  const id = newId()
-  const copies = unsent.map(({ cut: _, ...e }) => ({ ...e, id: newId(), mode: id }))
+  const to: Mode = { ...personal, id: newId(), picks: [] }
+  const copies = unsent.map((e) => settle({ ...e, mode: to.id }, mode, to))
   return {
-    data: { ...data, modes: [...data.modes, { ...personal, id }], events: [...data.events, ...copies] },
+    data: { ...data, modes: [...data.modes, to], events: [...data.events, ...copies] },
     kept: unsent.length,
   }
 }
+
+/** Another device deleted this mode. What was put into others here, before that was known, stays in those. */
+export const keepPicked = (data: CalendarData, mode: Mode): CalendarData =>
+  mapEvents(data, (e) => {
+    if (e.mode !== mode.id) return e
+    const to = modesOf(data.modes, e).find((m) => m.id !== mode.id && !m.sync?.base.picks?.includes(e.id))
+    return to ? settle(moveToMode(e, mode, to), mode, to) : e
+  })
 
 export const removeMode = (data: CalendarData, id: string): CalendarData => ({
   ...data,
@@ -555,9 +754,31 @@ export const removeMode = (data: CalendarData, id: string): CalendarData => ({
   events: data.events.filter((e) => e.mode !== id),
 })
 
-/** Deletes a mode the way its owner does: from the server and all devices too. */
-export function deleteMode(data: CalendarData, id: string): CalendarData {
-  const sync = data.modes.find((m) => m.id === id)?.sync
-  const next = removeMode(data, id)
-  return sync?.account ? { ...next, removals: { ...next.removals, [sync.id]: true } } : next
+/** Takes an event out of one of the modes it is in. It then belongs to the first of the others. */
+export function leaveMode(data: CalendarData, event: string, id: string): CalendarData {
+  return mapEvents(setPicks(data, event, [id], []), (e) => {
+    if (e.id !== event || e.mode !== id) return e
+    const from = data.modes.find((m) => m.id === id)!
+    const to = modesOf(data.modes, e).find((m) => m.id !== id)
+    return to ? settle(moveToMode(e, from, to), from, to) : e
+  })
+}
+
+/**
+ * Deletes a mode the way its owner does: from the server and all devices too. Events that are
+ * in other modes as well stay there. The rest goes to the mode `moveTo`, or is deleted too.
+ */
+export function deleteMode(data: CalendarData, id: string, moveTo: string | null = null): CalendarData {
+  const mode = data.modes.find((m) => m.id === id)
+  if (!mode) return data
+  const target = data.modes.find((m) => m.id === moveTo)
+  const moved = mapEvents(data, (e) => {
+    if (e.mode !== id) return e
+    const to = modesOf(data.modes, e).find((m) => m.id !== id) ?? target
+    return to ? settle(moveToMode(e, mode, to), mode, to) : e
+  })
+  const next = removeMode(moved, id)
+  // The server does the same with what this device does not know of yet.
+  const removal = target?.sync?.account ? target.sync.id : true
+  return mode.sync?.account ? { ...next, removals: { ...next.removals, [mode.sync.id]: removal } } : next
 }

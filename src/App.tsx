@@ -22,6 +22,7 @@ import {
   mergeContent,
   mergeFile,
   mergePicks,
+  modesOf,
   moveToMode,
   newId,
   paletteColors,
@@ -29,6 +30,7 @@ import {
   revert,
   sameContent,
   serialize,
+  setPicks,
   settle,
   takesAll,
   type CalendarData,
@@ -38,11 +40,11 @@ import {
 } from './data'
 import { firstOfMonth, formatDay, monthLabel, monthOf, rangeLabel, today as getToday, type Day } from './dates'
 import { insertEvent } from './layout'
-import { changes, deleteMode as withoutMode, removeMode } from './merge'
+import { changes, deleteMode as withoutMode, leaveMode, removeMode } from './merge'
 import { deleteSelection as withoutSelection, pickedEvents, selectionChanges } from './selections'
 import { canSignIn, finishSignIn, getAccount, hasServer, leaveLink, signOut, watchAccount } from './server'
 import { keepBeforeSync, loadView, saveView, visited, type Store } from './storage'
-import { ACCOUNT, SELECTIONS, startSync, type Status } from './sync'
+import { ACCOUNT, SELECTIONS, SEVERAL, startSync, type Status } from './sync'
 
 interface Notice {
   text: string
@@ -50,6 +52,17 @@ interface Notice {
 }
 
 type Change = (data: CalendarData) => CalendarData
+
+interface Editing {
+  /** Stays the same if the event gets another id. */
+  key: string
+  draft: CalendarEvent
+  /** Null for a new event. */
+  original: CalendarEvent | null
+  /** Ids of the modes it was in at the start, and of those chosen now. */
+  before: string[]
+  chosen: string[]
+}
 
 /** Events being chosen on the calendar. */
 interface Picking {
@@ -89,7 +102,7 @@ export function App({ store, visit, onLink }: Props) {
   })
   const [today, setToday] = useState(getToday)
   const [month, setMonth] = useState(() => monthOf(getToday()))
-  const [editor, setEditor] = useState<{ draft: CalendarEvent; original: CalendarEvent | null } | null>(null)
+  const [editor, setEditor] = useState<Editing | null>(null)
   const [modesOpen, setModesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
@@ -135,15 +148,15 @@ export function App({ store, visit, onLink }: Props) {
   const cloud = cloudStatus()
 
   // An event being edited stays in sight even after picking another mode for it.
-  const shownMode = current?.id
+  const shownMode = shown?.id
   const shownPicks = useMemo(
-    () => selection && new Set(pickedEvents(data, selection.picks).map((e) => e.id)),
-    [data, selection],
+    () => new Set(shown && pickedEvents(data, shown.picks).map((e) => e.id)),
+    [data, shown],
   )
   const editedId = editor?.draft.id
   const inView = useCallback(
     (e: CalendarEvent) =>
-      e.id === editedId || (shownPicks ? shownPicks.has(e.id) : !shownMode || e.mode === shownMode),
+      e.id === editedId || !shownMode || e.mode === shownMode || shownPicks.has(e.id),
     [shownMode, shownPicks, editedId],
   )
   const pickedCount = picking && pickedEvents(data, picking.picks).length
@@ -210,6 +223,27 @@ export function App({ store, visit, onLink }: Props) {
         onStatus: (id, status) =>
           setStatuses(({ [id]: _, ...others }) => (status ? { ...others, [id]: status } : others)),
         onLost: (events) => setNotice(lostNotice(events)),
+        onMoved: (ids) => {
+          const now = (id: string) => ids.get(id) ?? id
+          setEditor(
+            (editor) =>
+              editor && {
+                ...editor,
+                draft: { ...editor.draft, id: now(editor.draft.id) },
+                original: editor.original && { ...editor.original, id: now(editor.original.id) },
+              },
+          )
+          setPicking(
+            (picking) =>
+              picking && {
+                picks: new Set([...picking.picks].map(now)),
+                selection: picking.selection && {
+                  ...picking.selection,
+                  picks: picking.selection.picks.map(now),
+                },
+              },
+          )
+        },
         onNotice: (text) => {
           if (ending.current && !visited(newest.current)) ending.current(text)
           else setNotice({ text })
@@ -315,15 +349,7 @@ export function App({ store, visit, onLink }: Props) {
     setModesOpen(false)
     updateWithUndo(
       `${mode.name} deleted`,
-      (data) => {
-        const from = data.modes.find((m) => m.id === mode.id)
-        const to = data.modes.find((m) => m.id === moveTo)
-        const rest = withoutMode(data, mode.id)
-        if (!from || !to) return rest
-        const move = (e: CalendarEvent) => settle(moveToMode(e, from, to), from, to)
-        const { events, selections } = mapEvents(data, (e) => (e.mode === mode.id ? move(e) : e))
-        return { ...rest, events, selections }
-      },
+      (data) => withoutMode(data, mode.id, moveTo),
       () => setView(view),
     )
     // Follow the events to where they went, unless something else is on screen.
@@ -426,15 +452,31 @@ export function App({ store, visit, onLink }: Props) {
     color: home.activeSlot,
   })
 
+  const editNew = (draft: CalendarEvent) =>
+    setEditor({ key: draft.id, draft, original: null, before: [], chosen: [draft.mode] })
+  function editEvent(event: CalendarEvent) {
+    const modes = modesOf(data.modes, event).map((m) => m.id)
+    setEditor({ key: event.id, draft: event, original: event, before: modes, chosen: modes })
+  }
+
   function addEvent() {
     const day = clampDay(monthOf(today) === month ? today : firstOfMonth(month), daysOf(home))
     grid.current!.reveal(day, day)
-    setEditor({ draft: draftFor(day, day), original: null })
+    editNew(draftFor(day, day))
+  }
+
+  /** Puts the event being edited into these modes. It belongs to the same one as long as that is among them. */
+  function chooseModes(chosen: string[]) {
+    if (!editor) return
+    const { draft, original } = editor
+    const id = [original?.mode, draft.mode].find((id) => id !== undefined && chosen.includes(id)) ?? chosen[0]!
+    const moved = id === draft.mode ? draft : moveToMode(draft, modeById(draft.mode), modeById(id))
+    setEditor({ ...editor, chosen, draft: moved })
   }
 
   function saveEditor() {
     if (!editor) return
-    const { original } = editor
+    const { original, before, chosen } = editor
     const { note, ...draft } = editor.draft
     // The mode can be gone by now, and an event must never be left without one.
     const mode = modeById(draft.mode)
@@ -446,35 +488,54 @@ export function App({ store, visit, onLink }: Props) {
       if (!sameContent(event, original)) setNotice(lostNotice([event]))
       return
     }
-    const change: Change = (data) =>
-      original
-        ? mapEvents(data, (e) => {
-            if (e.id !== event.id) return e
-            // Only what was changed in the editor: the rest may have been changed by others.
-            return settle({ ...mergeContent(event, original, e), mode: mode.id }, modeById(e.mode), mode)
-          })
-        : { ...data, events: insertEvent(data.events, event, inView) }
+    const others = (ids: string[], home?: string) => ids.filter((id) => id !== home)
+    const change: Change = (data) => {
+      const placed = setPicks(data, event.id, others(before, original?.mode), others(chosen, mode.id))
+      if (!original) return { ...placed, events: insertEvent(data.events, event, inView) }
+      return mapEvents(placed, (e) => {
+        if (e.id !== event.id) return e
+        // Only what was changed in the editor: the rest may have been changed by others, and
+        // so may the mode it belongs to.
+        const now = modeById(e.mode)
+        const to = mode.id === original.mode ? now : mode
+        const [mine, before] = [moveToMode(event, mode, to), moveToMode(original, modeById(original.mode), to)]
+        return settle(mergeContent(mine, before, moveToMode(e, now, to)), now, to)
+      })
+    }
     // In a selection it stays, unless it becomes somebody else's.
-    if (selection ? isMine(mode) : !current || mode === current) {
+    if (selection ? isMine(mode) : !current || chosen.includes(current.id)) {
       update(change)
       grid.current!.reveal(event.start, event.end, true)
     } else {
       // It just left the screen, so say where it went.
-      updateWithUndo(`${original ? 'Moved' : 'Added'} to ${mode.name}`, change)
+      const added = chosen.filter((id) => !before.includes(id)).map((id) => modeById(id).name)
+      const what = !added.length ? `Removed from ${current!.name}` : `${original ? 'Moved' : 'Added'} to ${added.join(', ')}`
+      updateWithUndo(what, change)
     }
+  }
+
+  /** Takes the event being edited out of the mode or selection on screen, and nothing else. */
+  function removeEvent() {
+    if (!editor || !shown) return
+    const { id } = editor.draft
+    setEditor(null)
+    updateWithUndo(
+      `Removed from ${shown.name}`,
+      selection
+        ? patchSelection(selection.id, ({ picks }) => ({ picks: picks.filter((p) => p !== id) }))
+        : (data) => leaveMode(data, id, shown.id),
+    )
   }
 
   function deleteEvent() {
     if (!editor) return
     const { id } = editor.draft
-    if (selection) {
-      // The event itself is only deleted where it belongs.
-      const without = patchSelection(selection.id, ({ picks }) => ({ picks: picks.filter((p) => p !== id) }))
-      updateWithUndo(`Removed from ${selection.name}`, without)
-    } else {
-      updateWithUndo('Event deleted', (data) => ({ ...data, events: data.events.filter((e) => e.id !== id) }))
-    }
+    const count = editor.before.length
     setEditor(null)
+    updateWithUndo(count > 1 ? `Event deleted from ${count} modes` : 'Event deleted', (data) => ({
+      ...data,
+      events: data.events.filter((e) => e.id !== id),
+    }))
   }
 
   async function importFile(file: File) {
@@ -642,9 +703,9 @@ export function App({ store, visit, onLink }: Props) {
         limits={(event) => daysOf(event ? modeById(event.mode) : home)}
         draftFor={draftFor}
         onMonth={setMonth}
-        onCreate={(draft) => setEditor({ draft, original: null })}
+        onCreate={editNew}
         onChange={(change) => update((data) => ({ ...data, events: change(data.events) }))}
-        onOpen={(event) => (picking ? togglePick(event) : setEditor({ draft: event, original: event }))}
+        onOpen={(event) => (picking ? togglePick(event) : editEvent(event))}
         picked={picking ? (event) => (isMine(modeById(event.mode)) ? picking.picks.has(event.id) : null) : undefined}
       />
 
@@ -722,17 +783,21 @@ export function App({ store, visit, onLink }: Props) {
 
       {editor && (
         <EventEditor
-          key={editor.draft.id}
+          key={editor.key}
           draft={editor.draft}
           isNew={!editor.original}
           readOnly={!!editor.original && !canEditEvent(editor.original, modeById(editor.original.mode))}
-          savedIn={editor.original?.mode ?? current?.id ?? null}
+          chosen={editor.chosen}
+          expected={editor.original || !current ? editor.before : [current.id]}
           modes={visit ? data.modes.filter((m) => m === current) : data.modes}
           colors={paletteColors(modeById(editor.draft.mode))}
-          deleteLabel={selection ? 'Remove' : 'Delete'}
+          removeFrom={selection || (current && editor.before.length > 1) ? shown?.name : undefined}
+          canDelete={!selection}
+          onModes={chooseModes}
           onDraft={(draft) => setEditor({ ...editor, draft })}
           onSave={saveEditor}
           onCancel={() => setEditor(null)}
+          onRemove={removeEvent}
           onDelete={deleteEvent}
         />
       )}
@@ -761,6 +826,7 @@ export function App({ store, visit, onLink }: Props) {
           mode={shown}
           isSelection={!!selection}
           obstacle={problemWith(selection && !selection.sync ? SELECTIONS : ACCOUNT)}
+          warning={current?.picks.length ? problemWith(SEVERAL) : undefined}
           status={status}
           unsent={current?.sync?.link ? changes(data, current).length : 0}
           suggested={{ first: firstOfMonth(month), last: firstOfMonth(month + 1) - 1 }}

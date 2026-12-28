@@ -498,6 +498,35 @@ body:has(.opening) .captcha {
   color: var(--text);
 }
 
+/* The modes of an event. Wider than it looks, for the outline when it has the focus. */
+.mode-pick {
+  max-width: 216px;
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
+.mode-dots {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+/* As wide as the row it opens from. */
+.popover:has(> .mode-list) {
+  width: 264px;
+}
+
+.remove-button {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.remove-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pick .chevron {
   margin-left: -4px;
   color: var(--muted);
@@ -512,7 +541,7 @@ body:has(.opening) .captcha {
   cursor: pointer;
 }
 
-.pick:has(:focus-visible) {
+.pick:is(:focus-visible, :has(:focus-visible)) {
   outline: 2px solid #8e8e93;
   outline-offset: -6px;
   border-radius: 12px;
@@ -957,11 +986,11 @@ h2 {
   color: var(--muted);
 }
 
-.palette-option:disabled {
+.palette-option:is(:disabled, [aria-disabled='true']) {
   cursor: default;
 }
 
-.palette-option[aria-pressed='true'] {
+.palette-option:is([aria-pressed='true'], [aria-checked='true']) {
   background: var(--hover);
   color: var(--text);
 }

@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { NoteInput } from './NoteInput'
-import { Pick } from './Pick'
+import { ModePick } from './ModePick'
 import { Popover } from './Popover'
 import {
   clampDay,
   daysOf,
   hasNotes,
   isShared,
-  moveToMode,
   resolveColor,
   takes,
   type CalendarEvent,
@@ -21,20 +20,29 @@ interface Props {
   isNew: boolean
   /** Its mode only allows viewing, or it reaches beyond the days that are shared. */
   readOnly: boolean
-  /** The mode it is saved in, or null if it is new and the current view does not tell. */
-  savedIn: string | null
+  /** Ids of the modes it is in, and of those where nobody has to be told that it will be. */
+  chosen: string[]
+  expected: string[]
   modes: Mode[]
   colors: readonly string[]
-  /** What `onDelete` does: in a selection, it only takes the event out of that. */
-  deleteLabel: string
+  /**
+   * What the event can be taken out of without deleting it: the mode or selection on screen,
+   * unless it is in no other mode.
+   */
+  removeFrom?: string
+  /** False in a selection, where an event can only be taken out. */
+  canDelete: boolean
+  onModes: (chosen: string[]) => void
   onDraft: (draft: CalendarEvent) => void
   onSave: () => void
   onCancel: () => void
+  onRemove: () => void
   onDelete: () => void
 }
 
 export function EventEditor(props: Props) {
-  const { draft, isNew, readOnly, savedIn, modes, colors, deleteLabel, onDraft, onSave, onCancel, onDelete } = props
+  const { draft, isNew, readOnly, chosen, expected, modes, colors, removeFrom, canDelete } = props
+  const { onModes, onDraft, onSave, onCancel, onRemove, onDelete } = props
   const mode = modes.find((m) => m.id === draft.mode)
   const days = mode ? daysOf(mode) : null
 
@@ -58,13 +66,12 @@ export function EventEditor(props: Props) {
     setEnd(formatDay(draft.end))
   }
 
-  function changeMode(id: string) {
-    const find = (id: string) => modes.find((m) => m.id === id)!
-    onDraft(moveToMode(draft, find(draft.mode), find(id)))
-  }
-
   // A mode that would not take the event as it is, note and all, is no choice.
   const choices = modes.filter((m) => m === mode || (!readOnly && takes(m, draft)))
+  // Those that others get to see it in because of a choice made here.
+  const revealed = readOnly
+    ? []
+    : modes.filter((m) => isShared(m) && chosen.includes(m.id) && !expected.includes(m.id)).map((m) => m.name)
   const isBlank = !draft.title.trim() && !draft.note?.trim()
 
   return (
@@ -129,19 +136,16 @@ export function EventEditor(props: Props) {
             />
           </label>
           {choices.length > 1 && (
-            <label className="row">
+            <div className="row">
               <span>Mode</span>
-              <Pick
-                label="Mode"
-                value={draft.mode}
-                options={choices.map((m) => ({ value: m.id, label: m.name, color: m.color }))}
-                onChange={changeMode}
-              />
-            </label>
+              <ModePick modes={choices} chosen={chosen} onChange={onModes} />
+            </div>
           )}
           {draft.cut && <p className="hint">It goes on beyond the shared dates, so it can’t be changed here.</p>}
-          {mode && isShared(mode) && !readOnly && draft.mode !== savedIn && (
-            <p className="hint">{mode.name} is shared, so others can see this event.</p>
+          {revealed.length > 0 && (
+            <p className="hint">
+              {revealed.join(', ')} {revealed.length === 1 ? 'is' : 'are'} shared, so others can see this event.
+            </p>
           )}
           {!readOnly && (
             <div className="row">
@@ -174,9 +178,18 @@ export function EventEditor(props: Props) {
               Cancel
             </button>
           ) : (
-            <button type="button" className="text-button" onClick={onDelete}>
-              {deleteLabel}
-            </button>
+            <>
+              {removeFrom && (
+                <button type="button" className="text-button remove-button" onClick={onRemove}>
+                  <span>{canDelete ? `Remove from ${removeFrom}` : 'Remove'}</span>
+                </button>
+              )}
+              {canDelete && (
+                <button type="button" className="text-button" onClick={onDelete}>
+                  Delete
+                </button>
+              )}
+            </>
           )}
           <button type="submit" className="text-button strong">
             {isNew ? 'Add' : 'Done'}

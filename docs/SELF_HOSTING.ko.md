@@ -119,14 +119,14 @@ Mini Calendar 전체를 자신의 무료 계정으로 운영하는 방법입니�
 
 ## 5. 데이터베이스 준비하기
 
-데이터베이스에 필요한 내용은 SQL 파일 두 개에 있습니다. 아래 순서대로 한 번씩만 실행합니다.
+데이터베이스에 필요한 내용은 SQL 파일 세 개에 있습니다. 아래 순서대로 한 번씩만 실행합니다.
 
 1. 내 Fork에서 [`supabase/migrations`](../supabase/migrations)를 열고 첫 번째 파일 `20261227000000_sync_and_sharing.sql`로 들어갑니다. 복사 아이콘(**Copy raw file**)으로 전체를 복사합니다.
 2. Supabase 프로젝트의 [**SQL Editor**](https://supabase.com/dashboard/project/_/sql/new)에 붙여넣고 **Run**을 누릅니다. 데이터 삭제에 관한 경고가 나오면 계속해도 됩니다. 스크립트에 정리 규칙이 들어 있어서 나오는 것이고, 데이터베이스는 아직 비어 있습니다.
 
    결과로 `schedule` 아래에 숫자 하나가 나오면 성공입니다. 이 파일은 다시 실행하지 마세요. 두 번째 실행은 `relation "cloud_users" already exists`라는 오류로 멈추고 아무것도 바꾸지 않습니다.
 
-3. 새 쿼리에서 두 번째 파일 `20261228000000_selections.sql`도 같은 방법으로 실행합니다. **Success. No rows returned**가 나오면 성공입니다.
+3. 두 번째 파일 `20261228000000_selections.sql`과 세 번째 파일 `20261228120000_several_modes.sql`도 각각 새 쿼리에서 같은 방법으로 실행합니다. 둘 다 **Success. No rows returned**가 나오면 성공입니다.
 4. 새 쿼리를 열고 아래 확인용 SQL을 실행합니다. 모든 줄이 `true`여야 합니다.
 
    ```sql
@@ -143,7 +143,10 @@ Mini Calendar 전체를 자신의 무료 계정으로 운영하는 방법입니�
           has_function_privilege('supabase_auth_admin', 'public.check_new_user(jsonb)', 'execute')
    union all
    select 'Clean-up runs every day',
-          exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active);
+          exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active)
+   union all
+   select 'All files were run',
+          to_regprocedure('private.picked_events(public.share_links)') is not null;
    ```
 
 5. 내 Google 계정을 허용합니다. 주소는 소문자로 쓰고, 여기에서만 실행하세요. 저장소에는 넣지 않습니다.
@@ -333,7 +336,7 @@ delete from private.cloud_users where email = 'someone@gmail.com';
 | Cloudflare | [위젯 20개, 확인 횟수 무제한](https://developers.cloudflare.com/turnstile/plans/) | 위젯은 하나면 충분합니다 |
 | GitHub Pages | [월 전송량 100GB, 상업용 서비스 금지](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | 무료 계정에서는 저장소를 공개로 두어야 합니다 |
 
-앱 자체의 한도도 있습니다. Mode마다 일정 5,000개와 글자 1,000,000자, 링크 20개까지이고, 링크마다 200명까지입니다. **Shared**로 만든 Mode에는 일정을 5,000개까지 고를 수 있습니다.
+앱 자체의 한도도 있습니다. Mode마다 일정 5,000개와 글자 1,000,000자, 링크 20개까지이고, 링크마다 200명까지입니다. 다른 Mode의 일정도 Mode마다 5,000개까지 함께 넣을 수 있고, **Shared**로 만든 Mode도 같습니다.
 
 무료 플랜을 유지하는 한 한도를 넘어도 요금이 청구되지 않고 서비스가 제한됩니다.
 

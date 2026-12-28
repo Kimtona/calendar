@@ -597,6 +597,449 @@ test('cleaning up forgets what was chosen only when it is really gone', async ()
   assert.deepEqual(await picks(owner, selection), ['h-open'])
 })
 
+// ---- Events in several modes ----
+
+/**
+ * Work has an event that is in Club too, and one that is not. Club has one of its own, which
+ * is in Home too. A guest has a link to Club.
+ */
+async function several({ role = 'editor', ...options } = {}) {
+  const owner = await account()
+  const work = await owner.create('Work calendar')
+  const club = await owner.create('Club')
+  const home = await owner.create('Home calendar')
+  await owner.sync(work, [
+    { op: 'set', palette: { palette: 'Custom', customColors: ['#111111', '#222222', '#333333', '#444444', '#555555'] } },
+    add('w-open', { title: 'Meeting', color: '1', sort: 2000, note: 'agenda' }), add('w-secret', { title: 'Interview', sort: 1000 }),
+  ])
+  await owner.sync(club, [add('own', { title: 'Match', sort: 3000, color: '3', note: 'bring boots' }), pick(work, 'w-open')])
+  await owner.sync(home, [add('h-secret', { title: 'Doctor', note: 'private' }), pick(club, 'own')])
+  const { link, token } = await share(owner, club, { role, ...options })
+  const friend = await guest(token)
+  const info = await friend.join(token)
+  return { owner, work, club, home, link, token, friend, info }
+}
+const has = async (owner, calendar) => {
+  const state = await owner.sync(calendar)
+  return [titles(state), state.picks]
+}
+const named = (state, title) => live(state).find((e) => e.title === title)
+
+test('an event in several modes is one event, and a link does not tell that it is elsewhere too', async () => {
+  const all = await several({ role: 'viewer' })
+  const { owner, work, club, home, link, friend } = all
+  assert.deepEqual([await has(owner, work), await has(owner, club), await has(owner, home)], [
+    [['Interview', 'Meeting'], []], [['Match'], ['w-open']], [['Doctor'], ['own']],
+  ])
+  let state = await friend.syncLink(link)
+  assert.deepEqual(titles(state), ['Match', 'Meeting'])
+  const meeting = named(state, 'Meeting')
+  assert.deepEqual([meeting.color, meeting.sort, meeting.note], ['#222222', 2000, 'agenda'])
+  // It looks like any other, down to what is said about it.
+  assert.deepEqual(Object.keys(meeting).sort(), Object.keys(named(state, 'Match')).sort())
+  assert.ok(!('picks' in state) && /^[0-9a-f]{32}$/.test(meeting.id))
+  discreet(state, all)
+  discreet(all.info, all)
+
+  // Whatever happens to it where it belongs shows here, and nothing else does.
+  const next = async () => {
+    const later = await friend.syncLink(link, undefined, state.rev)
+    discreet(later, all)
+    return (state = later)
+  }
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Moved', start: '2027-02-01', end: '2027-02-02' }])
+  assert.deepEqual([(await next()).full, named(state, 'Moved').start, named(state, 'Moved').id], [true, '2027-02-01', meeting.id])
+  await owner.sync(work, [{ op: 'edit', id: 'w-secret', title: 'Interview 2' }, add('w-new', { title: 'Secret plan' })])
+  assert.deepEqual([(await next()).full, state.events], [false, []])
+  await owner.sync(work, [{ op: 'set', palette: { palette: 'Soft Candy', customColors: [] } }])
+  assert.equal(named(await next(), 'Moved').color, '#CDB4DB')
+  // What the calendar itself has still comes as before, without a full copy.
+  await owner.sync(club, [{ op: 'edit', id: 'own', title: 'Final' }])
+  assert.deepEqual([(await next()).full, titles(state)], [false, ['Final']])
+
+  // Taken out here, it is gone for them, but it stays where it belongs.
+  await owner.sync(club, [unpick('w-open')])
+  assert.deepEqual([(await next()).full, titles(state)], [true, ['Final']])
+  assert.deepEqual((await has(owner, work))[0], ['Interview 2', 'Moved', 'Secret plan'])
+  await owner.sync(club, [pick(work, 'w-open')])
+  assert.deepEqual(titles(await next()), ['Final', 'Moved'])
+  await owner.sync(work, [{ op: 'del', id: 'w-open' }])
+  assert.deepEqual(titles(await next()), ['Final'])
+  await owner.sync(work, [add('w-open', { title: 'Back' })])
+  assert.deepEqual(titles(await next()), ['Back', 'Final'])
+  // Deleting the calendar it belongs to takes it away from nobody.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  await next()
+  assert.deepEqual(titles(await friend.syncLink(link)), ['Back', 'Final'])
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: false })
+  await next()
+  assert.deepEqual(titles(await friend.syncLink(link)), ['Back', 'Final'])
+})
+
+test('deleting a mode deletes nothing that is in another one, whatever the device knew', async () => {
+  const { owner, work, club, home, link, friend } = await several()
+  const trip = await owner.create('Trip')
+  await owner.sync(trip, [pick(work, 'w-open')])
+  const selection = await select(owner, 'For friends', [pick(work, 'w-open'), pick(work, 'w-secret')])
+  const stale = await owner.sync(work)
+
+  // The call of a device that has never heard of the other modes, or of an older app.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  const kept = named(await owner.sync(club), 'Meeting')
+  assert.deepEqual([kept.note, kept.color, kept.sort, kept.start], ['agenda', '#222222', 2000, '2027-01-05'])
+  assert.deepEqual([await has(owner, club), await has(owner, trip)], [[['Match', 'Meeting'], []], [[], [kept.id]]])
+  assert.deepEqual((await owner.call('sync_selection', { p_calendar: selection })).picks.includes(kept.id), true)
+  assert.deepEqual(titles(await friend.syncLink(link)), ['Match', 'Meeting'])
+  // Whoever still has the mode is told what became of its events, and nothing about the rest.
+  assert.deepEqual(await owner.sync(work, undefined, stale.rev), {
+    access: false, deleted: true, moved: { 'w-open': [club, kept.id] },
+  })
+  // Twice is the same as once.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  assert.deepEqual(await has(owner, club), [['Match', 'Meeting'], []])
+
+  // Brought back, it has everything it had, and nothing is there twice.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: false })
+  assert.deepEqual([await has(owner, work), await has(owner, club)], [[['Interview'], [kept.id]], [['Match', 'Meeting'], []]])
+
+  // The next one down the line, until it is only in one.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  await owner.call('delete_calendar', { p_calendar: club, p_deleted: true })
+  assert.deepEqual([await has(owner, home), await has(owner, trip)], [[['Doctor', 'Match'], []], [['Meeting'], []]])
+  assert.deepEqual(await friend.syncLink(link), none)
+})
+
+test('what the device did not know moves along if the events are to be kept', async () => {
+  const { owner, work, club, home } = await several()
+  const other = await several()
+  const move = (who, to) => who.call('delete_calendar', { p_calendar: work, p_deleted: true, p_move_to: to })
+  await forbidden(move(other.owner, other.home))
+  await forbidden(other.friend.call('delete_calendar', { p_calendar: other.club, p_deleted: true, p_move_to: null }))
+  await move(owner, home)
+  assert.deepEqual([await has(owner, club), (await has(owner, home))[0]], [[['Match', 'Meeting'], []], ['Doctor', 'Interview']])
+
+  // Only to one's own.
+  await other.owner.call('delete_calendar', { p_calendar: other.work, p_deleted: true, p_move_to: home })
+  assert.deepEqual((await has(owner, home))[0], ['Doctor', 'Interview'])
+  assert.deepEqual((await has(other.owner, other.club))[0], ['Match', 'Meeting'])
+})
+
+test('an event put into a mode right when its own is deleted elsewhere is not lost', async () => {
+  const { owner, work, home } = await several()
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  const state = await owner.sync(home, [pick(work, 'w-secret')])
+  assert.deepEqual([titles(state), state.picks], [['Doctor', 'Interview'], ['own']])
+  assert.deepEqual((await owner.sync(work)).moved['w-secret'], [home, named(state, 'Interview').id])
+  // And it is not there twice if the other mode comes back.
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: false })
+  assert.deepEqual((await has(owner, work))[0], [])
+  assert.ok((await owner.sync(work)).picks.includes(named(state, 'Interview').id))
+})
+
+test('a moved event is one event, whoever moves or changes it and in whatever order', async () => {
+  const from = (calendar, id) => ({ from: [{ calendar, id }] })
+  for (const order of ['new first', 'old first', 'mode deleted first']) {
+    const { owner, work, club, home } = await several()
+    await owner.sync(home, [pick(work, 'w-open')])
+    const { rev } = await owner.sync(work)
+    // Meanwhile somebody changes what the device that moves it does not know.
+    await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Meeting at 3', color: '2' }])
+    const arrive = () => owner.sync(club, [
+      add('c-open', { title: 'Meeting', note: 'new agenda', color: '#222222', sort: 5, ...from(work, 'w-open'), was: { note: 'agenda' } }),
+      { op: 'unpick', id: 'w-open' },
+    ])
+    if (order === 'new first') await arrive()
+    await (order === 'mode deleted first'
+      ? owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+      : owner.sync(work, [{ op: 'del', id: 'w-open' }]))
+    if (order !== 'new first') await arrive()
+
+    const now = named(await owner.sync(club), 'Meeting at 3')
+    assert.deepEqual([now.id, now.note, now.color, now.sort], ['c-open', 'new agenda', '#333333', 2000], order)
+    assert.deepEqual([await has(owner, club), await has(owner, home)], [
+      [['Match', 'Meeting at 3'], []], [['Doctor'], ['c-open', 'own']],
+    ], order)
+    assert.deepEqual((await owner.sync(work, undefined, rev)).moved, { 'w-open': [club, 'c-open'] }, order)
+  }
+})
+
+test('an event that was moved before it had arrived stays in the other modes it was put into', async () => {
+  const { owner, work, club, home } = await several()
+  const from = { from: [{ calendar: work, id: 'new' }] }
+  // The mode it was put into was faster than the one it was made in, and then it moved.
+  await owner.sync(home, [pick(work, 'new')])
+  await owner.sync(club, [pick(work, 'new')])
+  await owner.sync(club, [add('moved', { title: 'New', ...from }), unpick('new')])
+  assert.deepEqual([await has(owner, club), await has(owner, home)], [
+    [['Match', 'New'], ['w-open']], [['Doctor'], ['moved', 'own']],
+  ])
+  // Naming the calendar of somebody else changes nothing there.
+  const thief = await account()
+  const own = await thief.create('Own')
+  await thief.sync(own, [add('stolen', { ...from, from: [{ calendar: club, id: 'moved' }, { calendar: work, id: 'w-open' }] })])
+  assert.deepEqual(await has(owner, home), [['Doctor'], ['moved', 'own']])
+  assert.deepEqual(titles(await thief.sync(own)), ['stolen'])
+})
+
+test('two devices that move the same event at once end up with one', async () => {
+  const { owner, work, club, home } = await several()
+  const was = { from: [{ calendar: work, id: 'w-open' }], was: {} }
+  const { rev } = await owner.sync(club)
+  // To the same mode, under two ids.
+  await owner.sync(club, [add('first', { title: 'Meeting', color: '#222222', ...was })])
+  await owner.sync(club, [add('second', { title: 'Meeting', color: '#222222', ...was })])
+  let state = await owner.sync(club, undefined, rev)
+  assert.deepEqual([titles(state), named(state, 'Meeting').id, state.moved], [['Meeting'], 'second', { first: [club, 'second'] }])
+  // To another one: then it is in both.
+  await owner.sync(home, [add('third', { title: 'Meeting', color: '#222222', ...was })])
+  assert.deepEqual([await has(owner, club), (await has(owner, home))[0]], [[['Match'], ['third']], ['Doctor', 'Meeting']])
+  // Moved back, as with Undo: only where it was then, and in what still has it.
+  await owner.sync(work, [add('w-open', { title: 'Meeting', color: '1', from: [{ calendar: home, id: 'third' }], was: {} })])
+  state = await owner.sync(work)
+  assert.deepEqual([named(state, 'Meeting').color, named(state, 'Meeting').note], ['1', 'agenda'])
+  assert.deepEqual([await has(owner, club), await has(owner, home)], [[['Match'], ['w-open']], [['Doctor'], ['own']]])
+  // Taking it out under an id it used to have works as well.
+  await owner.sync(club, [unpick('second')])
+  assert.deepEqual(await has(owner, club), [['Match'], []])
+  assert.deepEqual((await has(owner, work))[0], ['Interview', 'Meeting'])
+})
+
+test('bringing back an event that lives on elsewhere does not double it', async () => {
+  const { owner, work, club, home } = await several()
+  await owner.sync(home, [pick(work, 'w-open')])
+  await owner.sync(club, [add('c-open', { title: 'Meeting', color: '#222222', from: [{ calendar: work, id: 'w-open' }], was: {} })])
+  // A device that was offline, with an older version of the app, changed it and restores it.
+  const late = await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Changed' }])
+  assert.deepEqual([late.lost, late.moved['w-open']], [['w-open'], [club, 'c-open']])
+  await owner.sync(work, [add('w-open', { title: 'Changed', note: 'agenda, and more' })])
+  assert.deepEqual(await has(owner, work), [['Changed', 'Interview'], []])
+  assert.equal(named(await owner.sync(work), 'Changed').note, 'agenda, and more')
+  assert.deepEqual([await has(owner, club), await has(owner, home)], [[['Match'], ['w-open']], [['Doctor'], ['own', 'w-open']]])
+})
+
+test('where an event went is only told to its owner, and only the owner can follow it', async () => {
+  const all = await several()
+  const { owner, work, club, home, link, friend } = all
+  await owner.sync(home, [add('gone', { title: 'Match', note: 'only at home', from: [{ calendar: club, id: 'own' }], was: { note: 'bring boots' } })])
+  const state = await friend.syncLink(link, [{ op: 'edit', id: 'own', title: 'Mine' }])
+  assert.deepEqual([state.lost, titles(state), 'moved' in state], [['own'], ['Meeting'], false])
+  discreet(state, all)
+  // What they restore is an event of its own. The one that was moved away stays as it is.
+  await friend.syncLink(link, [add('own', { title: 'Mine', from: [{ calendar: home, id: 'gone' }, { calendar: work, id: 'w-secret' }], was: {} })])
+  assert.deepEqual([await has(owner, club), await has(owner, work)], [[['Mine'], ['w-open']], [['Interview', 'Meeting'], []]])
+  assert.equal(named(await owner.sync(home), 'Match').note, 'only at home')
+  assert.deepEqual((await owner.sync(club)).moved, {})
+
+  // Naming an event of somebody else gets nothing out of it, and does nothing to it.
+  const other = await account()
+  const mine = await other.create('Mine')
+  await other.sync(mine, [add('x', { title: 'x', from: [{ calendar: work, id: 'w-open' }, { calendar: work, id: 'w-secret' }], was: {} })])
+  assert.deepEqual(live(await other.sync(mine)).map((e) => [e.title, e.note]), [['x', '']])
+  assert.deepEqual((await has(owner, work))[0], ['Interview', 'Meeting'])
+  for (const name of ['trace', 'moved', 'repoint', 'move', 'hand_over', 'pick', 'require_room']) {
+    const { error } = await friend.client.schema('private').rpc(name, {})
+    assert.ok(error, name)
+  }
+})
+
+test('links to two modes with the same event cannot be compared', async () => {
+  const { owner, work, link, friend } = await several()
+  const other = await share(owner, work, { notes: false })
+  await friend.join(other.token)
+  const [here, there] = [await friend.syncLink(link), await friend.syncLink(other.link)]
+  assert.ok(named(here, 'Meeting') && named(there, 'Meeting'))
+  assert.ok(!here.events.some((e) => there.events.some((o) => o.id === e.id)))
+  // Notes depend on the link, not on where the event belongs.
+  assert.deepEqual([named(here, 'Meeting').note, 'note' in named(there, 'Meeting')], ['agenda', false])
+})
+
+test('with edit rights, a change to it reaches all its modes and selections', async () => {
+  const { owner, work, club, link, friend } = await several()
+  const selection = await select(owner, 'For friends', [pick(work, 'w-open')])
+  const shown = await share(owner, selection)
+  const viewer = await guest(shown.token)
+  await viewer.join(shown.token)
+  const { rev, events } = await friend.syncLink(link)
+  const { id } = events.find((e) => e.title === 'Meeting')
+  const edited = await friend.syncLink(link, [{ op: 'edit', id, title: 'Lunch', color: '2', start: '2027-01-07', end: '2027-01-07', note: 'at noon' }], rev)
+  assert.deepEqual([edited.lost, edited.refused, named(edited, 'Lunch').id], [[], [], id])
+  const original = named(await owner.sync(work), 'Lunch')
+  // A slot means the palette of the calendar they see it in.
+  assert.deepEqual([original.id, original.color, original.start, original.note], ['w-open', '#D3E5DA', '2027-01-07', 'at noon'])
+  assert.deepEqual(titles(await viewer.syncLink(shown.link)), ['Lunch'])
+  assert.deepEqual((await owner.sync(club)).picks, ['w-open'])
+
+  // The real id leads nowhere, and neither does that of an event that is not in here.
+  for (const id of ['w-open', 'w-secret', 'h-secret']) {
+    const state = await friend.syncLink(link, [{ op: 'edit', id, title: 'Hacked' }, { op: 'del', id }])
+    assert.deepEqual(state.lost, [id])
+  }
+  assert.deepEqual(titles(await owner.sync(work)), ['Interview', 'Lunch'])
+  // The guest has no say in what is in here, and nobody can put a selection in.
+  for (const op of [pick(work, 'w-secret'), unpick('w-open')]) await assert.rejects(friend.syncLink(link, [op]))
+  await owner.sync(club, [pick(selection, 'w-secret'), pick(club, 'own')])
+  assert.deepEqual((await owner.sync(club)).picks, ['w-open'])
+})
+
+test('days and hidden notes hold for events of other modes too', async () => {
+  const { owner, work, club, link, friend } = await several({ from: '2027-01-05', to: '2027-01-10', notes: false })
+  await owner.sync(work, [
+    add('across', { title: 'Across', start: '2027-01-09', end: '2027-01-12' }), add('outside', { title: 'Outside', start: '2027-03-01', end: '2027-03-01' }),
+  ])
+  await owner.sync(club, [pick(work, 'across'), pick(work, 'outside')])
+  const state = await friend.syncLink(link)
+  assert.deepEqual(titles(state), ['Across', 'Match', 'Meeting'])
+  assert.ok(!/01-12|2027-03|note"|agenda|boots/.test(JSON.stringify(state)))
+  const [across, meeting] = [named(state, 'Across'), named(state, 'Meeting')]
+  assert.deepEqual([across.end, across.cut], ['2027-01-10', 'end'])
+  const outside = sql(`select public_id from public.selected_events where calendar_id = '${club}' and event_id = 'outside'`).trim()
+  const next = await friend.syncLink(link, [
+    { op: 'edit', id: across.id, title: 'No' }, { op: 'del', id: across.id }, { op: 'del', id: outside },
+    { op: 'edit', id: meeting.id, start: '2027-01-04' }, { op: 'edit', id: meeting.id, title: 'Yes', note: 'wiped' },
+  ], state.rev)
+  assert.deepEqual(next.refused, [across.id, across.id, outside, meeting.id])
+  const { events, picks } = { ...(await owner.sync(work)), ...{ picks: (await owner.sync(club)).picks } }
+  assert.deepEqual(events.find((e) => e.id === 'w-open').note, 'agenda')
+  assert.deepEqual([events.map((e) => e.title).sort(), picks], [['Across', 'Interview', 'Outside', 'Yes'], ['across', 'outside', 'w-open']])
+  await owner.call('update_link', { p_link: link, p_role: 'viewer', p_from: null, p_to: null, p_notes: true })
+  assert.equal((await friend.syncLink(link, [{ op: 'edit', id: meeting.id, title: 'No' }])).denied, true)
+})
+
+test('deleting it with a link only takes it out of that mode, and can be taken back', async () => {
+  const { owner, work, club, home, link, friend } = await several()
+  const { events } = await friend.syncLink(link)
+  const { id } = events.find((e) => e.title === 'Meeting')
+  const gone = await friend.syncLink(link, [{ op: 'del', id }])
+  assert.deepEqual(titles(gone), ['Match'])
+  assert.deepEqual([await has(owner, work), await has(owner, club)], [[['Interview', 'Meeting'], []], [['Match'], []]])
+  // A change that was still on its way does not bring it back, and does not reach the original.
+  const late = await friend.syncLink(link, [{ op: 'edit', id, title: 'Too late' }])
+  assert.deepEqual([late.lost, titles(late), (await has(owner, work))[0]], [[id], ['Match'], ['Interview', 'Meeting']])
+  const undo = add(id, { title: 'Meeting again', note: 'agenda' })
+  const back = await friend.syncLink(link, [undo])
+  assert.deepEqual([titles(back), named(back, 'Meeting again').id], [['Match', 'Meeting again'], id])
+  assert.deepEqual([await has(owner, work), await has(owner, club)], [[['Interview', 'Meeting again'], []], [['Match'], ['w-open']]])
+
+  // The same for one that belongs to this mode but is in another one too.
+  await friend.syncLink(link, [{ op: 'del', id: 'own' }])
+  assert.deepEqual(await has(owner, club), [[], ['w-open']])
+  const moved = named(await owner.sync(home), 'Match')
+  assert.deepEqual([moved.note, moved.color, moved.sort, (await owner.sync(home)).picks], ['bring boots', '#D2E2F4', 3000, []])
+  const again = await friend.syncLink(link, [add('own', { title: 'Match', note: 'bring boots', sort: 3000 })])
+  assert.deepEqual([titles(again), named(again, 'Match').id], [['Match', 'Meeting again'], 'own'])
+  assert.deepEqual(await has(owner, club), [[], [moved.id, 'w-open'].sort()])
+  assert.deepEqual(titles(await owner.sync(home)), ['Doctor', 'Match'])
+  // And over again, now that it belongs elsewhere.
+  await friend.syncLink(link, [{ op: 'del', id: 'own' }])
+  assert.deepEqual([(await has(owner, club))[1], titles(await owner.sync(home))], [['w-open'], ['Doctor', 'Match']])
+})
+
+test('what the owner took out, or what is gone for long, does not come back through a link', async () => {
+  const { owner, work, club, home, link, friend } = await several()
+  const id = named(await friend.syncLink(link), 'Meeting').id
+  await owner.sync(club, [unpick('w-open')])
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Just for me', note: 'very private' }], (await owner.sync(work)).rev)
+  for (const op of [{ op: 'edit', id, title: 'x' }, { op: 'del', id }, add(id, { title: 'Mine now' })]) {
+    assert.ok(!/Just for me|very private/.test(JSON.stringify(await friend.syncLink(link, [op]))))
+  }
+  assert.equal(named(await owner.sync(work), 'Just for me').note, 'very private')
+  // It came back as what the guest wrote, an event of this mode alone.
+  assert.deepEqual(await has(owner, club), [['Match', 'Mine now'], []])
+
+  await friend.syncLink(link, [{ op: 'del', id: 'own' }])
+  sql(`update public.selected_events set removed_at = now() - interval '61 minutes' where calendar_id = '${club}' and removed_at is not null`)
+  const moved = named(await owner.sync(home), 'Match')
+  await owner.sync(home, [{ op: 'edit', id: moved.id, note: 'very private' }], (await owner.sync(home)).rev)
+  assert.ok(!JSON.stringify(await friend.syncLink(link, [add('own', { title: 'Copy' })])).includes('very private'))
+  assert.deepEqual(titles(await owner.sync(home)), ['Doctor', 'Match'])
+  // Now it belongs here again, is put into another mode, and is deleted with the link once more.
+  await owner.sync(home, [pick(club, 'own')])
+  assert.deepEqual((await friend.syncLink(link, [{ op: 'del', id: 'own' }])).lost, [])
+  assert.deepEqual(titles(await owner.sync(home)), ['Copy', 'Doctor', 'Match'])
+  sql(`update public.selected_events set removed_at = now() - interval '2 days' where removed_at is not null and calendar_id = '${club}'; select private.clean_up()`)
+  assert.equal(sql(`select count(*) from public.selected_events where calendar_id = '${club}'`).trim(), '0')
+})
+
+test('two people writing a note keep both texts, wherever the event belongs', async () => {
+  const { owner, work, club, link, friend } = await several()
+  const { rev, events } = await friend.syncLink(link)
+  const { id } = events.find((e) => e.title === 'Meeting')
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', note: 'room 5' }], (await owner.sync(work)).rev)
+  await friend.syncLink(link, [{ op: 'edit', id, note: 'agenda and cake' }], rev)
+  assert.equal(named(await owner.sync(work), 'Meeting').note, 'room 5\n\nagenda and cake')
+  // A change to something else does not count as one to the note.
+  const seen = await friend.syncLink(link)
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Meeting 2' }])
+  await owner.sync(club, [{ op: 'edit', id: 'own', note: 'other' }])
+  await friend.syncLink(link, [{ op: 'edit', id, note: 'short' }], seen.rev)
+  assert.equal(named(await owner.sync(work), 'Meeting 2').note, 'short')
+
+  // Nor does one get lost when the event is moved at the same time.
+  const { owner: mover, work: from, home: to } = await several()
+  await mover.sync(from, [{ op: 'edit', id: 'w-open', note: 'agenda, room 4' }])
+  await mover.sync(to, [
+    add('m', { title: 'Meeting', note: 'agenda, bring slides', from: [{ calendar: from, id: 'w-open' }], was: { note: 'agenda' } }),
+  ])
+  const { note } = named(await mover.sync(to), 'Meeting')
+  assert.ok(note.includes('agenda, room 4') && note.includes('agenda, bring slides'), note)
+})
+
+test('nobody can put events of others into a mode, not even with edit rights', async () => {
+  const { work, club, token } = await several()
+  const thief = await account()
+  await thief.join(token)
+  const own = await thief.create('Mine')
+  await thief.sync(own, [add('mine'), pick(work, 'w-secret'), pick(club, 'own'), pick(own, 'mine')])
+  assert.deepEqual(await has(thief, own), [['mine'], []])
+  assert.deepEqual(await thief.sync(club, [pick(own, 'mine')]), none)
+  // Nor by calling what does it: these functions are for the server alone.
+  const open = sql(`select proname from pg_proc where pronamespace = 'private'::regnamespace
+    and proname in ('lock_owner', 'trace', 'moved', 'repoint', 'move', 'hand_over', 'pick', 'require_room', 'picked_events')
+    and (has_function_privilege('anon', oid, 'execute') or has_function_privilege('authenticated', oid, 'execute'))`)
+  assert.equal(open.trim(), '')
+  sql(`insert into public.selected_events (calendar_id, event_id, source_id, public_id) values ('${own}', 'w-secret', '${work}', 'known')`)
+  const link = await share(thief, own, { role: 'editor' })
+  const friend = await guest(link.token)
+  await friend.join(link.token)
+  assert.deepEqual(titles(await friend.syncLink(link.link)), ['mine'])
+  assert.deepEqual((await friend.syncLink(link.link, [{ op: 'edit', id: 'known', title: 'x' }])).lost, ['known'])
+  for (const op of [pick('no uuid', 'x'), pick(club, null)]) await assert.rejects(thief.sync(own, [op, { op: 'pick' }, { op: 'steal' }]))
+})
+
+test('modes that refer to each other can all change at once', async () => {
+  const { owner, work, club, home, link, friend } = await several()
+  await owner.sync(work, [pick(club, 'own'), pick(home, 'h-secret')])
+  const id = named(await friend.syncLink(link), 'Meeting').id
+  const jobs = Array.from({ length: 24 }, (_, i) => [
+    () => owner.sync(work, [{ op: 'edit', id: 'w-open', title: `a${i}` }]),
+    () => owner.sync(club, [{ op: 'edit', id: 'own', title: `b${i}` }, pick(work, 'w-open')]),
+    () => friend.syncLink(link, [{ op: 'edit', id, title: `c${i}` }, { op: 'edit', id: 'own', title: `d${i}` }]),
+    () => owner.sync(home, [{ op: 'edit', id: 'h-secret', title: `e${i}` }]),
+  ][i % 4]())
+  await Promise.all(jobs)
+  const all = [...(await owner.sync(work)).events, ...(await owner.sync(club)).events]
+  assert.deepEqual(titles(await friend.syncLink(link)), [all.find((e) => e.id === 'own').title, all.find((e) => e.id === 'w-open').title].sort())
+})
+
+test('everyone who has to hears about it, once per change and without an endless echo', async () => {
+  const { owner, work, club, home } = await several()
+  await owner.sync(work, [pick(club, 'own')])
+  const revs = async () => Object.fromEntries((await owner.call('list_calendars')).calendars.map((c) => [c.id, c.rev]))
+  const before = await revs()
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Now' }])
+  const after = await revs()
+  assert.deepEqual([after[work] - before[work], after[club] - before[club], after[home] - before[home]], [1, 1, 0])
+  await owner.sync(club, [{ op: 'edit', id: 'own', title: 'Then' }])
+  const last = await revs()
+  assert.deepEqual([last[work] - after[work], last[club] - after[club], last[home] - after[home]], [1, 1, 1])
+  // The same batch again changes nothing.
+  const op = randomUUID()
+  await owner.sync(club, [unpick('w-open')], 0, op)
+  await owner.sync(club, [pick(work, 'w-open')])
+  assert.deepEqual((await owner.sync(club, [unpick('w-open')], 0, op)).picks, ['w-open'])
+  assert.equal((await owner.call('list_calendars')).picks, true)
+})
+
 // ---- Syncing ----
 
 test('two devices of one account share calendars without doubling them', async () => {

@@ -56,6 +56,7 @@ function begin({ link, calendar, name, color, role, from, to, notes }: Invitatio
   return {
     ...look,
     id: newId(),
+    picks: [],
     activeSlot: 0,
     sync: {
       id: link,

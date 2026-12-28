@@ -22,6 +22,7 @@ import {
   type Month,
 } from './dates'
 import { insertEvent, layoutWeek, place, type Segment } from './layout'
+import { Check } from './Pick'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const WEEKS_IN_VIEW = 5
@@ -471,11 +472,7 @@ export function CalendarGrid(props: Props) {
         {startsHere && !locked && (
           <i className="handle" data-side="start" onPointerDown={(e) => beginDrag(e, 'start', event)} />
         )}
-        {picked && startsHere && (
-          <svg className="check" viewBox="0 0 16 16" aria-hidden>
-            <path d="m3.5 8.5 3 3 6-6.5" />
-          </svg>
-        )}
+        {picked && startsHere && <Check />}
         <span className="bar-title">{title}</span>
         {endsHere && !locked && (
           <i className="handle" data-side="end" onPointerDown={(e) => beginDrag(e, 'end', event)} />

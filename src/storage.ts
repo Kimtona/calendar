@@ -1,4 +1,15 @@
-import { ALL, ME, NEWEST_VERSION, deserialize, serialize, type CalendarData, type CalendarEvent, type Mode } from './data'
+import {
+  ALL,
+  ME,
+  NEWEST_VERSION,
+  deserialize,
+  newId,
+  rebase,
+  serialize,
+  type CalendarData,
+  type CalendarEvent,
+  type Mode,
+} from './data'
 import type { Day } from './dates'
 import { insertEvent } from './layout'
 import { changes } from './merge'
@@ -50,6 +61,48 @@ function takeOver(data: CalendarData, old: CalendarData, taken: CalendarData): C
   return { ...data, events }
 }
 
+// What one window saves reaches the others a moment later, so two of them can save at the same
+// time. The later one then replaces the other without knowing. That is why every version says
+// which saves of which windows are in it. Windows remember what was changed lately, and
+// whichever sees that something is missing in what is stored does it again there.
+
+/** How often each window had saved, up to and including this version, and when it last did. */
+type Saves = Record<string, [count: number, time: number]>
+
+interface Version {
+  saves: Saves
+  data: CalendarData
+}
+
+/** What a window changed. */
+interface Change {
+  by: string
+  count: number
+  time: number
+  before: CalendarData
+  after: CalendarData
+}
+
+const MARK_PATTERN = /,\n {2}"savedBy": "(\w*)",\n {2}"saves": (\{[^{}]*\})\n\}$/
+const withMark = (text: string, by: string, saves: Saves) => {
+  const sorted = Object.fromEntries(Object.entries(saves).sort(([a], [b]) => (a < b ? -1 : 1)))
+  return `${text.slice(0, -2)},\n  "savedBy": "${by}",\n  "saves": ${JSON.stringify(sorted)}\n}`
+}
+/** Null for text from a version of the app that knew nothing of this. */
+function markOf(text: string): { by: string; saves: Saves } | null {
+  const found = MARK_PATTERN.exec(text)
+  return found && { by: found[1]!, saves: JSON.parse(found[2]!) as Saves }
+}
+
+/** Windows that have not saved for long are left out at some point. That does not mean anything. */
+const HOUR = 3_600_000
+const recent = (saves: Saves) => Math.max(...Object.values(saves).map(([, time]) => time)) - HOUR
+/** Whether everything that is in `other` is in `saves` too. */
+function includes(saves: Saves, other: Saves): boolean {
+  const since = recent(saves)
+  return Object.entries(other).every(([id, [count, time]]) => time < since || (saves[id]?.[0] ?? 0) >= count)
+}
+
 const empty = () => deserialize('{"modes":[],"events":[]}', 'storage').data
 
 export interface Store {
@@ -63,14 +116,84 @@ export interface Store {
 }
 
 function createStore(key: string): Store {
-  /** The stored text this window knows of. */
+  /** The stored text this window knows of, and what is in it. */
   let known: string | null = null
+  let current: Version = { saves: {}, data: empty() }
+  /** This window, and how often it has saved. */
+  let self = newId()
+  let count = 0
+  /** The versions seen lately, and what was changed from one to the next. */
+  let past: Version[] = []
+  let changed: Change[] = []
+
+  /** `base` is what was changed in it. For what others have saved, it has to be found. */
+  function remember(version: Version, by: string, base?: Version) {
+    const [count, time] = version.saves[by] ?? []
+    if (count && time && !changed.some((c) => c.by === by && c.count === count)) {
+      const { [by]: _, ...others } = version.saves
+      const isBefore = ({ saves }: Version) =>
+        (saves[by]?.[0] ?? 0) === count - 1 && includes(saves, others) && includes(version.saves, saves)
+      const before = base ?? past.findLast(isBefore)
+      if (before) changed = [...changed.slice(-30), { by, count, time, before: before.data, after: version.data }]
+    }
+    past = [...past.slice(-30), version]
+  }
+
+  function write(version: Version, by: string) {
+    const base = by === self ? current : undefined
+    const text = withMark(serialize(version.data, 'storage'), by, version.saves)
+    if (text !== localStorage.getItem(key)) localStorage.setItem(key, text)
+    known = text
+    current = version
+    remember(version, by, base)
+  }
+
+  /** Makes sure that nothing is missing in what is stored now. */
+  function complete(): CalendarData {
+    const since = recent(current.saves)
+    const saves = { ...current.saves }
+    let { data } = current
+    for (const { by, count, time, before, after } of changed.toSorted((a, b) => a.time - b.time || a.count - b.count)) {
+      if (time < since || (saves[by]?.[0] ?? 0) !== count - 1) continue
+      data = rebase(data, before, after)
+      saves[by] = [count, time]
+    }
+    if (data !== current.data || !includes(current.saves, saves)) {
+      try {
+        write({ saves, data }, '')
+      } catch {
+        /* no room: then it is only on screen, like everything that cannot be saved */
+      }
+    }
+    return data
+  }
+
+  /** Takes over what is stored now. */
+  function adopt(text: string, data: CalendarData): CalendarData {
+    const mark = markOf(text)
+    known = text
+    current = { saves: mark?.saves ?? {}, data }
+    if (!mark) past = changed = []
+    remember(current, mark?.by ?? '')
+    return complete()
+  }
+
+  /** Another window has saved this, but something else is stored now. */
+  function hear(text: string): CalendarData | null {
+    const mark = markOf(text)
+    const data = mark && read(key, text)
+    if (!data) return null
+    // Even if it is old: what comes next can be based on it.
+    remember({ saves: mark.saves, data }, mark.by)
+    return includes(current.saves, mark.saves) ? null : complete()
+  }
 
   function load(): CalendarData {
     try {
       const text = localStorage.getItem(key)
       let data = text ? read(key, text) : null
-      known = text
+      if (text && data && text !== known) data = adopt(text, data)
+      else known = text
       if (key === KEY) data = withOld(data)
       return data ?? empty()
     } catch {
@@ -97,8 +220,17 @@ function createStore(key: string): Store {
       const stored = localStorage.getItem(key)
       if (isNewer(stored)) return 'This window is out of date. Reload it to keep editing.'
       const text = serialize(data, 'storage')
-      if (stored !== text) localStorage.setItem(key, text)
-      known = text
+      if (stored === null || stored.replace(MARK_PATTERN, '\n}') !== text) {
+        const time = Date.now()
+        const saves: Saves = Object.fromEntries(
+          Object.entries(current.saves).filter(([, save]) => save[1] > time - 2 * HOUR),
+        )
+        // Left out in the meantime: then it counts as a new window.
+        if (count && !saves[self]) [self, count] = [newId(), 0]
+        saves[self] = [count + 1, time]
+        write({ saves, data }, self)
+        count++
+      }
       return null
     } catch {
       return 'Couldn’t save in this browser. Export a copy to keep it.'
@@ -120,8 +252,11 @@ function createStore(key: string): Store {
       const listener = (e: StorageEvent) => {
         if (e.key !== key && !(key === KEY && e.key === OLD_KEY)) return
         // Saved by a newer version of the app: switch to it instead of dropping what it added.
-        if (e.key === key && isNewer(e.newValue)) location.reload()
-        else if (e.newValue !== null) onChange(load())
+        if (e.key === key && isNewer(e.newValue)) return location.reload()
+        if (e.newValue === null) return
+        onChange(load())
+        const both = e.key === key && e.newValue !== known && hear(e.newValue)
+        if (both) onChange(both)
       }
       window.addEventListener('storage', listener)
       return () => window.removeEventListener('storage', listener)
