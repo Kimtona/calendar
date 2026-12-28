@@ -190,8 +190,7 @@ Google 로그인 화면에는 앱 이름 대신 `PROJECT-ID.supabase.co`가 나�
 
 3. [**Hooks**](https://supabase.com/dashboard/project/_/auth/hooks): **Before User Created** Hook을 추가합니다. 종류는 Postgres, 스키마는 `public`, 함수는 `check_new_user`로 하고 켭니다.
 
-   > [!IMPORTANT]
-   > Hook을 빠뜨리지 마세요. 허용 목록에 없고 유효한 공유 링크도 없는 사람을 돌려보내는 역할을 합니다. Hook이 없으면 모르는 사람이 캘린더를 저장하지는 못해도 빈 계정으로 프로젝트를 채울 수 있습니다.
+   > ⚠️ **Hook을 빠뜨리지 마세요.** 허용 목록에 없고 유효한 공유 링크도 없는 사람을 돌려보내는 역할을 합니다. Hook이 없으면 모르는 사람이 캘린더를 저장하지는 못해도 빈 계정으로 프로젝트를 채울 수 있습니다.
 
 4. [**Realtime → Settings**](https://supabase.com/dashboard/project/_/realtime/settings): **Allow public access**를 끕니다.
 
@@ -245,7 +244,7 @@ Google 로그인 화면에는 앱 이름 대신 `PROJECT-ID.supabase.co`가 나�
 
 **로그인과 동기화**
 
-- [ ] 팔레트 메뉴 → **Cloud sync** → **Continue with Google**. 내 주소로 돌아오고, 오른쪽 아래에 생긴 구름 아이콘을 누르면 나오는 **Cloud sync** 창에 **Everything is up to date.**가 표시됩니다.
+- [ ] 팔레트 메뉴 → **Cloud sync** → **Continue with Google**. 내 주소로 돌아오고, 오른쪽 아래에 생긴 구름 아이콘을 누르면 나오는 **Cloud sync** 창에 **Everything is up to date**가 표시됩니다.
 - [ ] Supabase의 **Authentication → Users**에 내 계정이 있습니다.
 - [ ] 다른 기기에서도 로그인합니다. 한쪽에서 추가한 일정이 다른 쪽에 나타납니다.
 - [ ] 허용 목록에 없는 Google 계정이 있다면 시크릿 창에서 로그인해 봅니다. **This Google account can’t use cloud sync here**가 나오고, **Authentication → Users**에 그 계정이 **없어야** 합니다. 있다면 7단계의 Hook이 꺼져 있는 것입니다.
@@ -256,7 +255,7 @@ Google 로그인 화면에는 앱 이름 대신 `PROJECT-ID.supabase.co`가 나�
 - [ ] 시크릿 창에서 링크를 엽니다. 그 기간의 일정만 보이고 수정할 수 없어야 합니다.
 - [ ] 원래 창에서 그 기간의 일정을 고칩니다. 시크릿 창에도 반영됩니다.
 - [ ] **Can edit** 링크도 만들어, 그 링크로 고친 내용이 내 캘린더에 반영되는지 확인합니다.
-- [ ] 링크를 **Turn off**로 끕니다. 열려 있던 시크릿 창에는 그 Mode가 **is no longer shared with you**라고 나옵니다. 링크를 다시 열면 **This link doesn’t work any more.**가 나옵니다.
+- [ ] 링크를 **Turn off**로 끕니다. 열려 있던 시크릿 창에는 그 Mode가 **is no longer shared with you**라고 나옵니다. 링크를 다시 열면 **This link doesn’t work any more**가 나옵니다.
 
 ## 12. CAPTCHA 켜기
 
@@ -309,8 +308,7 @@ delete from private.cloud_users where email = 'someone@gmail.com';
 2. [원본의 migrations 폴더](https://github.com/Kimtona/calendar/tree/main/supabase/migrations)를 봅니다. 아직 실행하지 않은 파일이 있으면 SQL Editor에서 오래된 것부터 한 번씩만 실행합니다. 이미 실행한 파일은 다시 실행하지 마세요.
 3. 내 Fork에서 **Sync fork → Update branch**를 누릅니다.
 
-   > [!CAUTION]
-   > **Discard commits**는 절대 누르지 마세요. 내가 바꾼 내용이 사라지고 `server.json`에 원본 서버가 다시 들어갑니다.
+   > ⛔ **Discard commits는 절대 누르지 마세요.** 내가 바꾼 내용이 사라지고 `server.json`에 원본 서버가 다시 들어갑니다.
 
 4. 충돌(conflict)이 있다고 나오면 **Open pull request**를 누르고 거기서 해결합니다. `server.json`은 **항상 내 값 세 개를 남기세요.** `public/privacy.html`과 `public/terms.html`은 내 정보를 남깁니다.
 5. 내 Fork의 `server.json`을 열어 내 값이 들어 있는지 확인합니다.

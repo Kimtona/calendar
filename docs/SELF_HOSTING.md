@@ -190,8 +190,7 @@ Everything is under **Authentication**, except the last point.
 
 3. [**Hooks**](https://supabase.com/dashboard/project/_/auth/hooks): add a **Before User Created** hook of the type Postgres, with the schema `public` and the function `check_new_user`, and turn it on.
 
-   > [!IMPORTANT]
-   > Do not skip the hook. It turns away everybody who is not on your list and has no valid share link. Without it, strangers could not store calendars, but they could fill your project with empty accounts.
+   > ⚠️ **Do not skip the hook.** It turns away everybody who is not on your list and has no valid share link. Without it, strangers could not store calendars, but they could fill your project with empty accounts.
 
 4. [**Realtime → Settings**](https://supabase.com/dashboard/project/_/realtime/settings): turn **Allow public access** off.
 
@@ -309,8 +308,7 @@ Your fork does not change until you want it to.
 2. Look at the [migrations of the original](https://github.com/Kimtona/calendar/tree/main/supabase/migrations). If there are files that you have not run yet, run them in the SQL Editor, oldest first and each only once. Never run a file a second time.
 3. In your fork choose **Sync fork → Update branch**.
 
-   > [!CAUTION]
-   > Never choose **Discard commits**. It throws away your changes and puts the original server back into `server.json`.
+   > ⛔ **Never choose Discard commits.** It throws away your changes and puts the original server back into `server.json`.
 
 4. If GitHub reports a conflict, choose **Open pull request** and resolve it there. In `server.json`, **always keep your own three values**. In `public/privacy.html` and `public/terms.html`, keep your own details.
 5. Open `server.json` in your fork and make sure that it holds your values.
