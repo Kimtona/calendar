@@ -41,6 +41,7 @@ interface Drag {
 }
 
 export interface GridHandle {
+  /** Puts the week of today at the top. */
   goToToday: () => void
   /** Moves by whole months. */
   step: (months: number) => void
@@ -105,8 +106,8 @@ export function CalendarGrid(props: Props) {
    * is left alone, so switching modes back and forth ends exactly where it began.
    */
   const restored = useRef<number | null>(null)
-  /** Where a button is taking us; it also names the month until the user scrolls. */
-  const target = useRef<{ month: Month; top: number } | null>(null)
+  /** Where a button is taking us, or has taken us; it also names the month until the user scrolls on. */
+  const target = useRef<{ month: Month; top: number; reached?: boolean } | null>(null)
   const lastScroll = useRef(0)
 
   function sync(axis: Axis) {
@@ -122,10 +123,18 @@ export function CalendarGrid(props: Props) {
     const last = axis.indexAt(top + viewport * 2)
     setRange((r) => (r.first === first && r.last === last ? r : { first, last }))
 
+    const there = target.current && Math.abs(top - target.current.top) < 2
+    if (there) target.current!.reached = true
+    else if (target.current?.reached) target.current = null
+
     // Thursday of a week just above the middle names the month.
-    const arrived = target.current && Math.abs(top - target.current.top) < 2
     const middle = weekStartAt(axis.indexAt(top + viewport * 0.4)) + 3
-    live.current.props.onMonth(arrived ? target.current!.month : monthOf(middle))
+    live.current.props.onMonth(there ? target.current!.month : monthOf(middle))
+  }
+
+  /** The user takes over from a button. What is only touched, not scrolled, keeps its month. */
+  function interrupt() {
+    if (!target.current?.reached) target.current = null
   }
 
   function scrollTo(axis: Axis, to: number, smooth: boolean) {
@@ -143,6 +152,12 @@ export function CalendarGrid(props: Props) {
     sync(axis)
   }
 
+  function showWeek(axis: Axis, day: Day, smooth: boolean) {
+    const top = axis.topOf(weekIndexOf(day))
+    target.current = { month: monthOf(day), top }
+    scrollTo(axis, top, smooth)
+  }
+
   function showMonth(axis: Axis, month: Month, smooth: boolean, day?: Day) {
     let top = axis.topOf(weekIndexOf(firstOfMonth(month)))
     if (day !== undefined) {
@@ -156,7 +171,7 @@ export function CalendarGrid(props: Props) {
   useImperativeHandle(ref, () => ({
     goToToday() {
       const { axis, props } = live.current
-      if (axis) showMonth(axis, monthOf(props.today), true, props.today)
+      if (axis) showWeek(axis, props.today, true)
     },
     step(months) {
       const { axis, props } = live.current
@@ -201,8 +216,10 @@ export function CalendarGrid(props: Props) {
     if (!axis) return
     const el = scroller.current!
     if (!anchor.current) {
+      // Only when the calendar opens. Where today is not shared, start with the shared days.
       const day = clampDay(today, props.days)
-      showMonth(axis, monthOf(day), false, day)
+      if (day === today) showWeek(axis, day, false)
+      else showMonth(axis, monthOf(day), false, day)
       return
     }
     const { index, offset } = anchor.current
@@ -238,7 +255,7 @@ export function CalendarGrid(props: Props) {
     e.stopPropagation()
     suppressClick.current = false
     if (!props.canEdit(source)) return
-    target.current = null
+    interrupt()
     const touch = e.pointerType === 'touch'
     // A tap that stops a moving calendar is not a request for a new event.
     if (touch && grip === 'create' && performance.now() - lastScroll.current < 150) return
@@ -503,7 +520,7 @@ export function CalendarGrid(props: Props) {
         data-drag={drag?.mode}
         onPointerDown={(e) => beginDrag(e, 'create')}
         onContextMenu={(e) => held.current && e.preventDefault()}
-        onWheel={() => (target.current = null)}
+        onWheel={interrupt}
         onScroll={() => {
           lastScroll.current = performance.now()
           if (axis) sync(axis)
