@@ -97,7 +97,7 @@ function storeFor(token: string): Store {
 /** Moves the calendar over to our own modes, with everything that was fetched or changed in it. */
 function add(store: Store, token: string) {
   const { modes, events } = store.load()
-  const mode = visited({ modes, events, removals: {} })
+  const mode = visited({ modes, events, selections: [], removals: {} })
   if (!mode) return
   let data = personal.load()
   // Another link to the same calendar: this one takes its place.
@@ -189,7 +189,8 @@ function Visitor({ token, onClose }: { token: string; onClose: (replace: boolean
   }
 
   const calendar = visited(store.load())?.sync!.link!.calendar
-  const own = personal.load().modes.some((m) => m.sync?.account && m.sync.id === calendar)
+  const { modes, selections } = personal.load()
+  const own = [...modes, ...selections].some(({ sync }) => sync?.account && sync.id === calendar)
   return (
     <App
       store={store}

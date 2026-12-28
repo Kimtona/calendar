@@ -100,6 +100,35 @@ interface WireEvent {
   sort: number
 }
 
+/**
+ * Events of our own modes, chosen to be seen and shared together. It only refers to them:
+ * whatever happens to an event shows here too, and leaving one out does nothing to it.
+ */
+export interface Selection {
+  id: string
+  name: string
+  /** HEX of the dot beside the name. */
+  color: string
+  /** Ids of events. A deleted one stays, in case that is taken back. */
+  picks: string[]
+  /** Only there while it is on the server. */
+  sync?: {
+    id: string
+    account: string
+    /** There are links to it. */
+    shared?: boolean
+    /** As the server last confirmed it, see `Sync`. */
+    base: Picks
+  }
+}
+
+export interface Picks {
+  rev: number
+  name: string
+  color: string
+  picks: string[]
+}
+
 /** One change, the way it travels to the server. */
 export type Op =
   | ({ op: 'add' } & WireEvent)
@@ -136,6 +165,7 @@ export interface CalendarData {
    * drawn higher. One list keeps the order the same in a mode and in All.
    */
   events: CalendarEvent[]
+  selections: Selection[]
   /** Our own calendars that the server still has to delete (true) or to bring back (false). */
   removals: Record<string, boolean>
 }
@@ -179,6 +209,38 @@ export function settle(event: CalendarEvent, from: Mode, to: Mode): CalendarEven
   if (from.id === to.id) return event
   const { cut: _, ...whole } = event
   return from.sync || to.sync ? { ...whole, id: newId() } : whole
+}
+
+/**
+ * Changes events without losing track of them in selections: one that gets another id stays
+ * chosen, one that leaves our own modes does not.
+ */
+export function mapEvents(data: CalendarData, change: (event: CalendarEvent) => CalendarEvent): CalendarData {
+  const own = new Set(data.modes.filter(isMine).map((m) => m.id))
+  const ids = new Map<string, string | null>()
+  const events = data.events.map((event) => {
+    const next = change(event)
+    if (next.mode !== event.mode && !own.has(next.mode)) ids.set(event.id, null)
+    else if (next.id !== event.id) ids.set(event.id, next.id)
+    return next
+  })
+  return { ...data, events, selections: follow(data.selections, ids) }
+}
+
+/** Puts new ids in place of old ones; null takes an event out. */
+export function follow(selections: Selection[], ids: Map<string, string | null>): Selection[] {
+  return selections.map((s) => {
+    if (!s.picks.some((id) => ids.has(id))) return s
+    const picks = s.picks.map((id) => (ids.has(id) ? ids.get(id)! : id)).filter((id) => id !== null)
+    return { ...s, picks: [...new Set(picks)] }
+  })
+}
+
+/** Applies what was added and taken out between `before` and `mine` to `theirs`. */
+export function mergePicks(mine: string[], before: string[], theirs: string[]): string[] {
+  const [has, had] = [new Set(mine), new Set(before)]
+  const kept = theirs.filter((id) => has.has(id) || !had.has(id))
+  return [...new Set([...kept, ...mine.filter((id) => !had.has(id))])]
 }
 
 const fields = ['title', 'note', 'start', 'end', 'color', 'cut'] as const
@@ -243,14 +305,21 @@ export function revert(now: CalendarData, from: CalendarData, to: CalendarData):
     return list
   }
   const modes = restore(now.modes, from.modes, to.modes, (mode, was) => ({ ...was, sync: mode.sync }))
+  const selections = restore(now.selections, from.selections, to.selections, (selection, was, became) => ({
+    ...was,
+    picks: mergePicks(was.picks, became.picks, selection.picks),
+    sync: selection.sync,
+  }))
   const removals = { ...now.removals }
   // Deleted then, so it has to come back on the server, and the other way round.
   for (const id of Object.keys(to.removals)) if (!(id in from.removals)) removals[id] = false
-  for (const { id, sync } of now.modes) {
-    if (sync?.account && !modes.some((m) => m.id === id)) removals[sync.id] = true
+  const kept = new Set([...modes, ...selections].map((item) => item.id))
+  for (const { id, sync } of [...now.modes, ...now.selections]) {
+    if (sync?.account && !kept.has(id)) removals[sync.id] = true
   }
   return {
     modes,
+    selections,
     events: restore(now.events, from.events, to.events, (event, was, became) => ({
       ...mergeContent(was, became, event),
       mode: was.mode === became.mode ? event.mode : was.mode,
@@ -261,9 +330,14 @@ export function revert(now: CalendarData, from: CalendarData, to: CalendarData):
 
 // ---- File format ----
 
-/** 1: events in no particular order. 2: ordered events. 3: modes. 4: some of it is on the server. */
+/**
+ * 1: events in no particular order. 2: ordered events. 3: modes. 4: some of it is on the
+ * server. 5: selections. The lowest that fits is written, so that windows which still run an
+ * older version of the app only stop saving when they would lose something.
+ */
 const VERSION = 3
-export const SYNCED_VERSION = 4
+const SYNCED_VERSION = 4
+export const NEWEST_VERSION = 5
 
 const writeEvent = ({ id, title, note, start, end, color }: Omit<CalendarEvent, 'mode'>) => ({
   id,
@@ -275,12 +349,13 @@ const writeEvent = ({ id, title, note, start, end, color }: Omit<CalendarEvent, 
 })
 
 /** Text for this browser's storage, or for a file: that one says nothing about the server. */
-export function serialize({ modes, events, removals }: CalendarData, target: 'storage' | 'file'): string {
+export function serialize(data: CalendarData, target: 'storage' | 'file'): string {
+  const { modes, events, selections, removals } = data
   const withSync =
     target === 'storage' && (modes.some((m) => m.sync) || Object.keys(removals).length > 0)
   return JSON.stringify(
     {
-      version: withSync ? SYNCED_VERSION : VERSION,
+      version: selections.length ? NEWEST_VERSION : withSync ? SYNCED_VERSION : VERSION,
       modes: modes.map(({ id, name, color, palette, customColors, activeSlot, sync }) => ({
         id,
         name,
@@ -302,6 +377,15 @@ export function serialize({ modes, events, removals }: CalendarData, target: 'st
       events: events.map(({ mode, ...event }) => {
         const { id, ...rest } = writeEvent(event)
         return { id, mode, ...rest, ...(withSync && { cut: event.cut }) }
+      }),
+      ...(selections.length && {
+        selections: selections.map(({ id, name, color, picks, sync }) => ({
+          id,
+          name,
+          color,
+          picks,
+          ...(withSync && sync && { sync }),
+        })),
       }),
       ...(withSync && { removals }),
     },
@@ -403,6 +487,38 @@ function readMode(raw: unknown, source: 'storage' | 'file'): Mode | null {
   }
 }
 
+const readIds = (raw: unknown): string[] =>
+  Array.isArray(raw) ? [...new Set(raw.filter((id): id is string => typeof id === 'string' && !!id))] : []
+
+function readSelection(raw: unknown, source: 'storage' | 'file'): Selection | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id || raw.id === ALL) return null
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  const selection: Selection = {
+    id: raw.id,
+    name: text(raw.name) || 'Untitled',
+    color: parseHex(raw.color) ?? PRESETS.Lavender[0],
+    picks: readIds(raw.picks),
+  }
+  const { sync } = raw
+  if (source === 'file' || !isRecord(sync) || !isRecord(sync.base)) return selection
+  const { id, account, shared, base } = sync
+  if (typeof id !== 'string' || typeof account !== 'string') return selection
+  return {
+    ...selection,
+    sync: {
+      id,
+      account,
+      ...(shared === true && { shared }),
+      base: {
+        rev: typeof base.rev === 'number' ? base.rev : 0,
+        name: text(base.name),
+        color: parseHex(base.color) ?? '',
+        picks: readIds(base.picks),
+      },
+    },
+  }
+}
+
 export interface ParsedFile {
   data: CalendarData
   /** Events that could not be read. */
@@ -441,6 +557,12 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
     }
   }
 
+  const selections = new Map<string, Selection>()
+  for (const item of Array.isArray(raw.selections) ? raw.selections : []) {
+    const selection = readSelection(item, source)
+    if (selection && !modes.has(selection.id)) selections.set(selection.id, selection)
+  }
+
   const ordered = typeof raw.version === 'number' && raw.version >= 2
   return {
     skipped,
@@ -448,6 +570,7 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
     data: {
       modes: [...modes.values()],
       events: ordered ? [...events.values()] : defaultOrder([...events.values()]),
+      selections: [...selections.values()],
       removals:
         source === 'storage' && isRecord(raw.removals) ? (raw.removals as Record<string, boolean>) : {},
     },
@@ -458,7 +581,7 @@ export function deserialize(text: string, source: 'storage' | 'file'): ParsedFil
  * Adds a file to the calendar. Nothing already there is lost: events and modes with
  * the same id are replaced, and the file's event order is kept. Shared modes are left
  * alone, or an old file would undo everyone's changes: what the file has of them
- * comes in as a copy of its own.
+ * comes in as a copy of its own. The same goes for selections.
  */
 export function mergeFile(data: CalendarData, file: ParsedFile, home: Mode): CalendarData {
   const shared = new Set(data.modes.filter(isShared).map((m) => m.id))
@@ -499,5 +622,23 @@ export function mergeFile(data: CalendarData, file: ParsedFile, home: Mode): Cal
   const modeOf = new Map(data.events.map((e) => [e.id, e.mode]))
   const byId = new Map(modes.map((m) => [m.id, m]))
   events = events.map((e) => settle(e, byId.get(modeOf.get(e.id) ?? e.mode) ?? byId.get(e.mode)!, byId.get(e.mode)!))
-  return { ...data, modes, events: [...data.events.filter((e) => !ids.has(e.id)), ...events] }
+
+  // What a selection in the file refers to can have another id by now.
+  const incoming = follow(
+    file.data.selections.map((s) => {
+      const known = data.selections.find((k) => k.id === s.id)
+      if (known?.sync?.shared) return { ...s, id: copyId(s.id), name: `${s.name} copy` }
+      return { ...s, sync: known?.sync }
+    }),
+    new Map(file.data.events.map((e, i) => [e.id, events[i]!.id])),
+  )
+  const replaced = new Map(incoming.map((s) => [s.id, s]))
+  const selections = data.selections.map((s) => replaced.get(s.id) ?? s)
+  const known = new Set(selections.map((s) => s.id))
+  return {
+    ...data,
+    modes,
+    events: [...data.events.filter((e) => !ids.has(e.id)), ...events],
+    selections: [...selections, ...incoming.filter((s) => !known.has(s.id))],
+  }
 }

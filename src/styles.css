@@ -123,6 +123,16 @@ nav {
   font-weight: 500;
 }
 
+/* As wide as "+ Event", so that nothing in the row moves. */
+.add-button[data-picking] {
+  min-width: 80px;
+}
+
+.add-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* Sharing */
 
 nav:has(+ .share-button) {
@@ -365,9 +375,21 @@ footer {
   height: 14px;
 }
 
-.mode-button {
+.modes {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   margin-right: 10px;
+}
+
+.mode-button {
+  min-width: 0;
   max-width: 200px;
+}
+
+.shared-button[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--text);
 }
 
 /* Nothing to choose while looking at a shared calendar. */
@@ -419,6 +441,12 @@ body:has(.opening) .captcha {
   max-height: 324px;
   overflow: hidden auto;
   padding: 8px;
+}
+
+.mode-list hr {
+  margin: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
 .mode-row {
@@ -688,6 +716,43 @@ h2 {
 .grid[data-drag='held'] .bar[data-active] {
   outline: 1.5px solid currentColor;
   outline-offset: -1.5px;
+}
+
+/* While choosing events: the chosen ones stand out, the others step back. */
+.bar[data-picked='true'] {
+  outline: 1.5px solid currentColor;
+  outline-offset: -1.5px;
+}
+
+.bar[data-picked='never'] {
+  cursor: default;
+}
+
+/* A veil instead of opacity, or the lines of the grid would show through. */
+.bar:is([data-picked='false'], [data-picked='never'])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(255 255 255 / 0.5);
+}
+
+.bar[data-picked='never']::after {
+  background: rgb(255 255 255 / 0.75);
+}
+
+.bar .check {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0 4px 0 -3px;
+  stroke-width: 2;
+}
+
+@media (hover: hover) {
+  .bar[data-picked='false']:hover::after {
+    background: rgb(255 255 255 / 0.25);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1004,15 +1069,34 @@ h2 {
     font-size: 12px;
   }
 
-  .mode-button {
+  .modes {
     grid-area: mode;
     justify-self: start;
     max-width: 100%;
-    height: 28px;
     margin: 0 0 0 -6px;
+  }
+
+  .modes .text-button {
+    height: 28px;
     padding: 0 6px;
     gap: 6px;
     font-size: 14px;
+  }
+
+  /* Takes the room of the share button, which has nothing to do meanwhile. */
+  .share-button:has(~ .add-button[data-picking]) {
+    display: none;
+  }
+
+  .add-button[data-picking] {
+    min-width: 76px;
+  }
+
+  .share-button ~ .add-button[data-picking] {
+    grid-column: share / add;
+    width: 72px;
+    min-width: 0;
+    font-size: inherit;
   }
 
   nav {
@@ -1042,6 +1126,12 @@ h2 {
 
   .bar-title {
     text-overflow: clip;
+  }
+
+  .bar .check {
+    width: 10px;
+    height: 10px;
+    margin: 0 2px 0 -2px;
   }
 
   footer {

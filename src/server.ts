@@ -1,8 +1,9 @@
 import { createClient, isAuthRetryableFetchError, type SupabaseClient } from '@supabase/supabase-js'
 import { confirmHuman, type Asking } from './captcha'
-import { readDays, type Days, type Mode, type Role } from './data'
+import { readDays, type Days, type Mode, type Role, type Selection } from './data'
 import { formatDay } from './dates'
 import type { State } from './merge'
+import type { SelectionOp, SelectionState } from './selections'
 
 declare const __SERVER__: { url: string; key: string; siteKey: string }
 
@@ -166,10 +167,19 @@ async function callAsOwner<T>(name: string, args: Record<string, unknown> = {}):
 
 export type Answer = ({ access: true } & State) | { access: false; deleted?: boolean }
 
+export interface Listed {
+  id: string
+  /** Of the mode or selection. */
+  key: string
+  rev: number
+  deleted: boolean
+}
+
 export const listCalendars = () =>
   callAsOwner<
     | { allowed: false }
-    | { allowed: true; calendars: { id: string; key: string; rev: number; deleted: boolean }[] }
+    /** Without `selections`, the database is from before there were any. */
+    | { allowed: true; calendars: Listed[]; selections?: Listed[] }
   >('list_calendars')
 
 /** Null if another device has made one since we last looked: then `known` is not all of them. */
@@ -194,6 +204,23 @@ export const deleteCalendar = (calendar: string, deleted: boolean) =>
 
 export const syncCalendar = (calendar: string, since: number, op: string | null, ops: unknown[]) =>
   callAsOwner<Answer>('sync_calendar', { p_calendar: calendar, p_since: since, p_op: op, p_ops: ops })
+
+/** Like `createCalendar`. */
+export const createSelection = (id: string, known: number, { id: key, name, color }: Selection, ops: SelectionOp[]) =>
+  callAsOwner<number | null>('create_selection', {
+    p_id: id,
+    p_known: known,
+    p_key: key,
+    p_name: name,
+    p_color: color,
+    p_ops: ops,
+  })
+
+export const syncSelection = (selection: string, ops: SelectionOp[]) =>
+  callAsOwner<({ access: true } & SelectionState) | { access: false; deleted?: boolean }>('sync_selection', {
+    p_calendar: selection,
+    p_ops: ops,
+  })
 
 /** One channel tells about all of our calendars. */
 export const listenToAccount = (

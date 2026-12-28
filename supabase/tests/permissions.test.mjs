@@ -169,6 +169,7 @@ test('no table can be touched directly, by anyone', async () => {
     for (const [table, column, value] of [
       ['calendars', 'rev', 1], ['events', 'rev', 1], ['members', 'joined_at', '2027-01-01'],
       ['share_links', 'role', 'editor'], ['applied_ops', 'created_at', '2027-01-01'],
+      ['selected_events', 'picked_at', '2027-01-01'],
     ]) {
       const from = () => who.client.from(table)
       const attempts = {
@@ -380,6 +381,220 @@ test('hidden notes are neither sent nor changed, by any route', async () => {
   await owner.call('update_link', { p_link: link, p_role: 'viewer', p_from: null, p_to: null, p_notes: false })
   const closed = await person.syncLink(link, undefined, open.rev)
   assert.ok(closed.full && !JSON.stringify(closed).includes('inside note'))
+})
+
+// ---- Selections ----
+
+const pick = (calendar, id) => ({ op: 'pick', calendar, id })
+const unpick = (id) => ({ op: 'unpick', id })
+
+async function select(owner, name, ops, { id = randomUUID(), known } = {}) {
+  const { selections } = await owner.call('list_calendars')
+  const rev = await owner.call('create_selection', {
+    p_id: id, p_known: known ?? selections.length, p_key: name, p_name: name, p_color: '#CDEAC0', p_ops: ops,
+  })
+  return rev && id
+}
+const change = (owner, selection, ops) => owner.call('sync_selection', { p_calendar: selection, p_ops: ops })
+const picks = async (owner, selection) => (await change(owner, selection, [])).picks
+
+/** Two calendars with two events each, one of each chosen for a selection that is shared. */
+async function selected(options) {
+  const owner = await account()
+  const work = await owner.create('Work calendar')
+  const home = await owner.create('Home calendar')
+  await owner.sync(work, [
+    { op: 'set', palette: { palette: 'Custom', customColors: ['#111111', '#222222', '#333333', '#444444', '#555555'] } },
+    add('w-open', { title: 'Meeting', color: '1', sort: 7000, note: 'agenda' }), add('w-secret', { title: 'Interview', sort: 6000 }),
+  ])
+  await owner.sync(home, [
+    add('h-open', { title: 'Dinner', color: '2', sort: 9000, start: '2027-01-08', end: '2027-01-12' }),
+    add('h-secret', { title: 'Doctor', sort: 8000, note: 'private' }),
+  ])
+  const selection = await select(owner, 'For friends', [pick(work, 'w-open'), pick(home, 'h-open')])
+  const { link, token } = await share(owner, selection, { notes: false, ...options })
+  const friend = await guest(token)
+  const info = await friend.join(token)
+  return { owner, work, home, selection, link, token, friend, info }
+}
+/** Nothing that only the owner should know. */
+const discreet = (state, { work, home }) => {
+  const text = JSON.stringify(state)
+  assert.ok(!/secret|Interview|Doctor|private|w-open|h-open|Custom|Candy|#[34]{6}|Work|Home/.test(text), text)
+  assert.ok(!text.includes(work) && !text.includes(home), text)
+}
+
+test('a link to a selection shows the chosen events and gives nothing else away', async () => {
+  const all = await selected()
+  const { owner, work, home, link, friend, selection } = all
+  const state = await friend.syncLink(link)
+  assert.deepEqual([state.name, state.role, state.full], ['For friends', 'viewer', true])
+  assert.deepEqual(titles(state), ['Dinner', 'Meeting'])
+  // Their colours, but not where these come from.
+  assert.deepEqual(live(state).map((e) => [e.title, e.color, e.sort]).sort(), [['Dinner', '#D3E5DA', 2], ['Meeting', '#222222', 1]])
+  assert.ok(live(state).every((e) => /^[0-9a-f]{32}$/.test(e.id) && !('note' in e)))
+  discreet(state, all)
+  discreet(all.info, { work, home })
+
+  // New events of these calendars stay out, and so do changes to those that were not chosen.
+  await owner.sync(work, [add('new', { title: 'Secret plan' }), { op: 'edit', id: 'w-secret', title: 'Interview 2' }])
+  const later = await friend.syncLink(link, undefined, state.rev)
+  assert.deepEqual([later.rev, later.full, later.events], [state.rev, false, []])
+  assert.deepEqual(await friend.sync(work), none)
+  assert.deepEqual(await friend.sync(selection), none)
+  assert.deepEqual(await friend.call('sync_selection', { p_calendar: selection }), none)
+
+  // The same event in two selections cannot be recognised as the same.
+  const other = await share(owner, await select(owner, 'Another', [pick(work, 'w-open')]))
+  await friend.join(other.token)
+  const [twin] = live(await friend.syncLink(other.link))
+  assert.equal(twin.note, 'agenda')
+  assert.ok(!state.events.some((e) => e.id === twin.id))
+})
+
+test('a selection follows its events, and leaves them alone', async () => {
+  const all = await selected()
+  const { owner, work, home, selection, link, friend } = all
+  let { rev } = await friend.syncLink(link)
+  const next = async () => {
+    const state = await friend.syncLink(link, undefined, rev)
+    assert.ok(state.full && state.rev > rev, 'nothing new')
+    discreet(state, all)
+    rev = state.rev
+    return live(state)
+  }
+  await owner.sync(work, [{ op: 'edit', id: 'w-open', title: 'Moved', start: '2027-02-01', end: '2027-02-02', color: '#ABCDEF' }])
+  let one = (await next()).find((e) => e.title === 'Moved')
+  assert.deepEqual([one.start, one.end, one.color], ['2027-02-01', '2027-02-02', '#ABCDEF'])
+  await owner.sync(home, [{ op: 'set', palette: { palette: 'Soft Candy', customColors: [] } }])
+  assert.equal((await next()).find((e) => e.title === 'Dinner').color, '#BDE0FE')
+
+  await owner.sync(work, [{ op: 'del', id: 'w-open' }])
+  assert.deepEqual((await next()).map((e) => e.title), ['Dinner'])
+  await owner.sync(work, [add('w-open', { title: 'Back' })])
+  assert.deepEqual((await next()).map((e) => e.title).sort(), ['Back', 'Dinner'])
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: true })
+  assert.deepEqual((await next()).map((e) => e.title), ['Dinner'])
+  await owner.call('delete_calendar', { p_calendar: work, p_deleted: false })
+  assert.equal((await next()).length, 2)
+
+  await change(owner, selection, [unpick('h-open')])
+  assert.deepEqual((await next()).map((e) => e.title), ['Back'])
+  await change(owner, selection, [pick(home, 'h-secret')])
+  const all2 = await friend.syncLink(link, undefined, rev)
+  assert.deepEqual(titles(all2), ['Back', 'Doctor'])
+
+  // Leaving events out, or deleting the selection, does nothing to the events.
+  await owner.call('delete_calendar', { p_calendar: selection, p_deleted: true })
+  assert.deepEqual(await friend.syncLink(link), none)
+  assert.deepEqual(titles(await owner.sync(home)), ['Dinner', 'Doctor'])
+  assert.deepEqual(titles(await owner.sync(work)), ['Back', 'Interview'])
+  await owner.call('delete_calendar', { p_calendar: selection, p_deleted: false })
+  assert.deepEqual(titles(await friend.syncLink(link)), ['Back', 'Doctor'])
+})
+
+test('a selection can only be looked at, whatever its link is made to say', async () => {
+  const { owner, work, selection, link, friend } = await selected()
+  await assert.rejects(share(owner, selection, { role: 'editor' }))
+  await assert.rejects(owner.call('update_link', { p_link: link, p_role: 'editor', p_from: null, p_to: null, p_notes: true }))
+  assert.throws(() => sql(`update public.share_links set role = 'editor' where id = '${link}'`))
+  const [event] = live(await friend.syncLink(link))
+  for (const op of [add('evil'), { op: 'edit', id: event.id, title: 'x' }, { op: 'del', id: event.id }, { op: 'del', id: 'w-open' }, pick(work, 'w-secret')]) {
+    const state = await friend.syncLink(link, [op])
+    assert.deepEqual([state.denied, titles(state)], [true, ['Dinner', 'Meeting']])
+  }
+  await forbidden(friend.call('create_selection', { p_id: randomUUID(), p_known: 0, p_key: 'x', p_name: 'x', p_color: '#CDEAC0', p_ops: [pick(work, 'w-secret')] }))
+  assert.deepEqual(await change(friend, selection, [pick(work, 'w-secret')]), none)
+  assert.deepEqual(await picks(owner, selection), ['h-open', 'w-open'])
+})
+
+test('nobody can choose events of others, not even with edit rights', async () => {
+  const { owner, work, selection } = await selected()
+  const thief = await account()
+  const { token } = await share(owner, work, { role: 'editor' })
+  await thief.join(token)
+  const own = await thief.create('Mine')
+  await thief.sync(own, [add('mine', { title: 'Mine' })])
+  const loot = await select(thief, 'Loot', [pick(work, 'w-secret'), pick(own, 'mine')])
+  assert.deepEqual(await picks(thief, loot), ['mine'])
+  await change(thief, loot, [pick(work, 'w-open'), pick(selection, 'w-open'), pick(loot, 'mine')])
+  assert.deepEqual(await picks(thief, loot), ['mine'])
+  assert.deepEqual(await change(thief, selection, [unpick('w-open')]), none)
+  await assert.rejects(select(thief, 'Taken', [], { id: selection }))
+
+  // Even if a row like that got into the table somehow.
+  sql(`insert into public.selected_events (calendar_id, event_id, source_id) values ('${loot}', 'w-secret', '${work}')`)
+  const link = await share(thief, loot)
+  const friend = await guest(link.token)
+  await friend.join(link.token)
+  assert.deepEqual(titles(await friend.syncLink(link.link)), ['Mine'])
+
+  for (const ops of [[{ op: 'steal' }], [{}], [pick('no uuid', 'x')], [pick(own, 'x'.repeat(65))], [pick(own, null)]]) {
+    await assert.rejects(change(thief, loot, ops))
+  }
+})
+
+test('shared days and notes apply to a selection too', async () => {
+  const all = await selected({ from: '2027-01-10', to: '2027-01-20' })
+  const { owner, home, link, friend } = all
+  const state = await friend.syncLink(link)
+  assert.deepEqual(live(state).map((e) => [e.title, e.start, e.end, e.cut]), [['Dinner', '2027-01-10', '2027-01-12', 'start']])
+  assert.ok(!/Meeting|01-08|note/.test(JSON.stringify(state.events)))
+  await owner.call('update_link', { p_link: link, p_role: 'viewer', p_from: null, p_to: null, p_notes: true })
+  const wider = await friend.syncLink(link, undefined, state.rev)
+  assert.deepEqual([titles(wider), live(wider).find((e) => e.title === 'Meeting').note], [['Dinner', 'Meeting'], 'agenda'])
+  await owner.sync(home, [{ op: 'edit', id: 'h-open', note: 'bring wine' }])
+  assert.ok(JSON.stringify(await friend.syncLink(link, undefined, wider.rev)).includes('bring wine'))
+  await owner.call('delete_link', { p_link: link })
+  assert.deepEqual(await friend.syncLink(link), none)
+  assert.equal(await friend.join(all.token), null)
+})
+
+test('what is chosen can arrive before the event, and in any order, twice', async () => {
+  const owner = await account()
+  const calendar = await owner.create('Work')
+  const selection = await select(owner, 'Early', [pick(calendar, 'late')])
+  const { link, token } = await share(owner, selection)
+  const friend = await guest(token)
+  await friend.join(token)
+  const { rev, events } = await friend.syncLink(link)
+  assert.deepEqual(events, [])
+  await owner.sync(calendar, [add('late'), add('other')])
+  assert.deepEqual(titles(await friend.syncLink(link, undefined, rev)), ['late'])
+  for (let i = 0; i < 2; i++) await change(owner, selection, [pick(calendar, 'other'), unpick('late'), { op: 'set', name: 'Renamed' }])
+  const state = await friend.syncLink(link)
+  assert.deepEqual([state.name, titles(state)], ['Renamed', ['other']])
+
+  // Both at once, over and over: nothing blocks, and the last state is what is seen.
+  await Promise.all(Array.from({ length: 12 }, (_, i) =>
+    i % 2 ? owner.sync(calendar, [{ op: 'edit', id: 'other', title: `t${i}` }]) : change(owner, selection, [pick(calendar, 'other')])))
+  const { events: [now] } = await owner.sync(calendar).then((s) => ({ events: s.events.filter((e) => e.id === 'other') }))
+  assert.deepEqual(titles(await friend.syncLink(link)), [now.title])
+})
+
+test('versions of the app that know nothing of selections are not confused by them', async () => {
+  const { owner, work, home, selection } = await selected()
+  const { calendars, selections } = await owner.call('list_calendars')
+  assert.deepEqual([calendars.map((c) => c.id), selections.map((c) => c.id)], [[work, home], [selection]])
+  // They count what they were told about.
+  assert.ok(await owner.create('Trip', { known: calendars.length }))
+  // Two devices with the same new selection: one is told to look again.
+  const made = await Promise.all([1, 2].map(() => select(owner, 'Twice', [], { known: 1 })))
+  assert.equal(made.filter(Boolean).length, 1)
+  assert.equal((await owner.sync(work)).shared, false)
+  assert.equal((await change(owner, selection, [])).shared, true)
+})
+
+test('cleaning up forgets what was chosen only when it is really gone', async () => {
+  const { owner, work, selection } = await selected()
+  await change(owner, selection, [pick(work, 'on its way')])
+  await owner.sync(work, [{ op: 'del', id: 'w-open' }])
+  sql('select private.clean_up()')
+  assert.deepEqual(await picks(owner, selection), ['h-open', 'on its way', 'w-open'])
+  sql(`update public.events set deleted_at = now() - interval '31 days' where calendar_id = '${work}' and id = 'w-open';
+    update public.selected_events set picked_at = now() - interval '31 days' where calendar_id = '${selection}';
+    select private.clean_up()`)
+  assert.deepEqual(await picks(owner, selection), ['h-open'])
 })
 
 // ---- Syncing ----

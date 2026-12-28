@@ -25,13 +25,16 @@ interface Props {
   savedIn: string | null
   modes: Mode[]
   colors: readonly string[]
+  /** What `onDelete` does: in a selection, it only takes the event out of that. */
+  deleteLabel: string
   onDraft: (draft: CalendarEvent) => void
   onSave: () => void
   onCancel: () => void
   onDelete: () => void
 }
 
-export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, onDraft, onSave, onCancel, onDelete }: Props) {
+export function EventEditor(props: Props) {
+  const { draft, isNew, readOnly, savedIn, modes, colors, deleteLabel, onDraft, onSave, onCancel, onDelete } = props
   const mode = modes.find((m) => m.id === draft.mode)
   const days = mode ? daysOf(mode) : null
 
@@ -172,7 +175,7 @@ export function EventEditor({ draft, isNew, readOnly, savedIn, modes, colors, on
             </button>
           ) : (
             <button type="button" className="text-button" onClick={onDelete}>
-              Delete
+              {deleteLabel}
             </button>
           )}
           <button type="submit" className="text-button strong">

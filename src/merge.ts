@@ -1,6 +1,7 @@
 import {
   ME,
   isRecord,
+  mapEvents,
   mergeContent,
   mergeNote,
   newId,
@@ -274,7 +275,7 @@ export function integrate(
   const taken = new Set(data.events.filter((e) => elsewhere.has(e.mode)).map((e) => e.id))
   const base = withState(sync.base, state, taken)
   const theirs = byId(base.events)
-  const rest = data.events.map((e) =>
+  const { events: rest, selections } = mapEvents(data, (e) =>
     e.mode !== mode.id && theirs.has(e.id) ? { ...e, id: newId() } : e,
   )
 
@@ -334,7 +335,7 @@ export function integrate(
   others.delete(mode.id)
   const wanted: Placed[] = merged.map((e) => ({ ...e, mode: mode.id }))
   for (const e of rest) if (others.has(e.mode)) wanted.push({ ...e, sort: keys.get(e.id)! })
-  return { data: { ...data, modes, events: arrange(rest, others.add(mode.id), wanted) }, lost }
+  return { data: { ...data, modes, selections, events: arrange(rest, others.add(mode.id), wanted) }, lost }
 }
 
 type Placed = CalendarEvent & { sort: number }
@@ -455,7 +456,7 @@ export function connect(
     else unmatched.set(slot(event), [event])
   }
   let both = 0
-  const events = data.events.map((e): CalendarEvent => {
+  let result = mapEvents({ ...data, modes }, (e) => {
     if (!loose.has(e.mode)) return e
     const event = { ...e, mode: renamed.get(e.mode) ?? e.mode }
     const same = ids.get(e.id)
@@ -468,7 +469,6 @@ export function connect(
     return twin ? { ...event, id: twin.id } : event
   })
 
-  let result: CalendarData = { ...data, modes, events }
   for (const { id, state } of remotes) {
     result = integrate(result, result.modes.find((m) => m.sync?.id === id)!, [], state).data
   }
@@ -496,7 +496,8 @@ export function disconnect(data: CalendarData, account: string): CalendarData {
     const { sync: _, ...local } = m
     return local
   })
-  return { ...data, modes, removals: {} }
+  const selections = data.selections.map(({ sync: _, ...local }) => local)
+  return { ...data, modes, selections, removals: {} }
 }
 
 /** What the server takes; a file from elsewhere can have any id. */
@@ -511,9 +512,7 @@ export function renew(data: CalendarData, deleted: Set<string>) {
   const unusable = (id: string) => id !== ME && (deleted.has(id) || id.length > ID_LENGTH)
   const renamed = new Map([...local].filter(unusable).map((id) => [id, newId()]))
   const tooLong = (e: CalendarEvent) => local.has(e.mode) && e.id.length > ID_LENGTH
-  if (data.events.some(tooLong)) {
-    data = { ...data, events: data.events.map((e) => (tooLong(e) ? { ...e, id: newId() } : e)) }
-  }
+  if (data.events.some(tooLong)) data = mapEvents(data, (e) => (tooLong(e) ? { ...e, id: newId() } : e))
   if (!renamed.size) return { data, renamed }
   const rename = (id: string) => renamed.get(id) ?? id
   return {

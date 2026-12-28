@@ -10,7 +10,7 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 ## 1. Supabase 프로젝트 만들기
 
 1. [supabase.com/dashboard](https://supabase.com/dashboard) → **New project**. 지역은 `Northeast Asia (Seoul)`을 권장합니다.
-2. 왼쪽 **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일 내용을 모두 붙여넣고 **Run**.
+2. 왼쪽 **SQL Editor**에 [`supabase/migrations`](../supabase/migrations)의 SQL 파일을 이름 순서대로 하나씩 붙여넣고 **Run**. 이미 실행한 파일은 다시 실행하지 않습니다.
 3. 같은 곳에서 Cloud sync를 쓸 Google 주소를 등록합니다. **이 목록에 있는 계정만** 서버에 캘린더를 저장할 수 있습니다. 주소는 소문자로 쓰고, 저장소에는 올리지 마세요.
 
    ```sql
@@ -110,6 +110,8 @@ Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 
 - 소유자는 Google이 확인한 계정으로 구분합니다. 그래서 별도의 복구 링크가 없습니다. 새 기기에서도 로그인하면 소유자입니다.
 - 받는 사람의 권한은 **들어온 링크**에 있습니다. 링크의 권한, 날짜, 메모 설정을 바꾸거나 끄면 그 링크를 쓴 모두에게 바로 적용됩니다.
 - 날짜 범위와 메모 설정은 서버가 응답을 만들 때 적용합니다. 범위 밖의 일정은 있다는 사실도 알리지 않습니다. 다만 "캘린더가 바뀌었다"는 신호는 범위 밖의 변경에도 갑니다.
+- `Shared`로 만든 Mode는 일정을 복제하지 않고 어떤 일정이 들어 있는지만 `selected_events`에 저장합니다. 본인의 Mode에 있는 일정만 넣을 수 있고, 링크는 보기 전용입니다.
+- 그런 링크로는 선택한 일정만 나갑니다. 원래 Mode의 이름, id, 팔레트, 표시 순서 값은 보내지 않고, 일정 id도 새로 만든 값으로 바꿉니다. 색은 HEX로 바꾸는데, `src/colors.ts`의 프리셋을 고치면 DB 함수 `private.hex`도 새 SQL 파일로 고쳐야 합니다.
 - 링크는 256비트 난수입니다. 소유자의 다른 기기에서도 복사할 수 있도록 서버에 보관합니다.
 - 실시간 신호에는 버전 번호만 들어 있고, 내용은 매번 권한 검사를 거쳐 받아 갑니다.
 

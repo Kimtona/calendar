@@ -1,4 +1,4 @@
-import { type CalendarData, type CalendarEvent, type Mode } from './data'
+import { newId, type CalendarData, type CalendarEvent, type Mode } from './data'
 import {
   changes,
   connect,
@@ -12,8 +12,15 @@ import {
   type State,
 } from './merge'
 import {
+  connectSelection,
+  integrateSelection,
+  selectionChanges,
+  uploadSelection,
+} from './selections'
+import {
   ServerError,
   createCalendar,
+  createSelection,
   deleteCalendar,
   exclusively,
   joinLink,
@@ -22,13 +29,17 @@ import {
   listenToLink,
   syncCalendar,
   syncLink,
+  syncSelection,
   type Account,
+  type Listed,
 } from './server'
 
 export type Status = { state: 'ok' | 'busy' | 'offline' } | { state: 'problem'; message: string }
 
 /** Stands for the account as a whole where statuses are kept by id. */
 export const ACCOUNT = 'account'
+/** Has a status only when the server cannot keep selections. Everything else goes on. */
+export const SELECTIONS = 'selections'
 
 export interface Host {
   get: () => CalendarData
@@ -58,6 +69,8 @@ interface Worker {
  */
 export function startSync(host: Host, account: Account | null) {
   const workers = new Map<string, Worker>()
+  /** Unknown until the server has told. */
+  let hasSelections: boolean | undefined
   const isOwn = (mode: Mode) => !!account && mode.sync?.account === account.id
   const find = (id: string): Mode | undefined => host.get().modes.find((m) => m.sync?.id === id)
   const unsent = (id: string) => {
@@ -222,7 +235,8 @@ export function startSync(host: Host, account: Account | null) {
           const mode = find(id)
           if (mode && (deleted || rev > mode.sync!.base.rev)) workers.get(id)?.request()
         }
-        return
+        if (await catchUpSelections(user, list.selections)) return
+        continue
       }
       // One after another, so that the modes have the same order everywhere.
       let count = list.calendars.length
@@ -239,6 +253,79 @@ export function startSync(host: Host, account: Account | null) {
       }
     }
   }
+
+  // ---- Selections ----
+
+  /** The same for selections, which come last because they refer to all the others. False: look again. */
+  async function catchUpSelections(user: string, listed: Listed[] | undefined): Promise<boolean> {
+    hasSelections = !!listed
+    host.onStatus(
+      SELECTIONS,
+      listed ? null : { state: 'problem', message: 'The server has to be updated before chosen events can be shared' },
+    )
+    if (!listed) return true
+    const here = () => host.get().selections
+    const lose = (id: string) => {
+      const name = here().find((s) => s.sync?.id === id)?.name
+      host.change((data) => ({ ...data, selections: data.selections.filter((s) => s.sync?.id !== id) }))
+      if (name) host.onNotice(`${name} was deleted on another device`)
+    }
+
+    for (const { id, key, rev, deleted } of listed) {
+      if (host.get().removals[id] !== undefined) return false
+      const known = here().find((s) => s.sync?.id === id)
+      if (deleted) {
+        if (known) lose(id)
+        continue
+      }
+      for (let first = true; ; first = false) {
+        const now = here().find((s) => s.sync?.id === id)
+        if (known && !now) break // deleted here in the meantime
+        const ops = now ? selectionChanges(host.get(), now).slice(0, BATCH) : []
+        const isNew = first && (!now || rev > now.sync!.base.rev)
+        if (!ops.length && !isNew) break
+        const state = await syncSelection(id, ops)
+        if (!state.access) {
+          if (state.deleted) lose(id)
+          break
+        }
+        host.change((data) =>
+          now ? integrateSelection(data, id, ops, state) : connectSelection(data, user, id, key, state),
+        )
+        if (!now) break
+      }
+    }
+
+    // Its id was used by one that is deleted now, or is too long: a file can bring in either.
+    const taken = new Set(listed.map((s) => s.key))
+    const renamed = new Map(
+      here().flatMap((s) => (!s.sync && (taken.has(s.id) || s.id.length > 64) ? [[s.id, newId()]] : [])),
+    )
+    if (renamed.size) {
+      host.change((data) => ({
+        ...data,
+        selections: data.selections.map((s) => ({ ...s, id: renamed.get(s.id) ?? s.id })),
+      }))
+      host.onRenamed(renamed)
+    }
+
+    let count = listed.length
+    for (const selection of here().filter((s) => !s.sync)) {
+      const id = crypto.randomUUID()
+      const { ops, done } = uploadSelection(host.get(), selection, user, id)
+      const rev = await createSelection(id, count++, selection, ops)
+      if (rev === null) return false // another device was faster
+      host.change((data) =>
+        data.selections.some((s) => s.id === selection.id)
+          ? done(data, rev)
+          : { ...data, removals: { ...data.removals, [id]: true } },
+      )
+    }
+    return true
+  }
+
+  const selectionsWaiting = (data: CalendarData) =>
+    hasSelections !== false && data.selections.some((s) => !s.sync || selectionChanges(data, s).length > 0)
 
   // ---- When to do it ----
 
@@ -318,7 +405,10 @@ export function startSync(host: Host, account: Account | null) {
         account,
         (calendar, rev) => {
           const mode = find(calendar)
-          if (!mode) request()
+          const selection = host.get().selections.find((s) => s.sync?.id === calendar)
+          if (selection) {
+            if (rev > selection.sync!.base.rev) request()
+          } else if (!mode) request()
           else if (rev > mode.sync!.base.rev) workers.get(calendar)?.request()
         },
         onLive,
@@ -353,7 +443,10 @@ export function startSync(host: Host, account: Account | null) {
         if (waiting || mode.sync!.sending) own.request()
       }
     }
-    if (account && (data.modes.some((m) => !m.sync) || Object.keys(data.removals).length)) {
+    if (
+      account &&
+      (data.modes.some((m) => !m.sync) || Object.keys(data.removals).length || selectionsWaiting(data))
+    ) {
       workers.get(ACCOUNT)!.request(150)
     }
   }

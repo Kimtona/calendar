@@ -1,4 +1,4 @@
-import { ALL, ME, SYNCED_VERSION, deserialize, serialize, type CalendarData, type CalendarEvent, type Mode } from './data'
+import { ALL, ME, NEWEST_VERSION, deserialize, serialize, type CalendarData, type CalendarEvent, type Mode } from './data'
 import type { Day } from './dates'
 import { insertEvent } from './layout'
 import { changes } from './merge'
@@ -18,7 +18,7 @@ const BEFORE_KEY = 'calendar.before-sync'
 const VISIT_KEY = 'calendar.visit.'
 
 const VERSION_PATTERN = /^\{\s*"version": (\d+)/
-const isNewer = (text: string | null) => Number(VERSION_PATTERN.exec(text ?? '')?.[1] ?? 0) > SYNCED_VERSION
+const isNewer = (text: string | null) => Number(VERSION_PATTERN.exec(text ?? '')?.[1] ?? 0) > NEWEST_VERSION
 
 /** Parses stored text. Text that cannot be read in full is set aside before it is replaced. */
 function read(key: string, text: string): CalendarData | null {

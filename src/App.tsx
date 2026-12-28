@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarGrid, type GridHandle } from './CalendarGrid'
 import { CloudIcon, CloudMenu, LABELS } from './CloudMenu'
 import { EventEditor } from './EventEditor'
 import { ModeMenu, ShareIcon } from './ModeMenu'
+import { NewSelection } from './NewSelection'
 import { Chevron } from './Pick'
 import { Settings } from './Settings'
 import { ShareMenu } from './ShareMenu'
@@ -17,8 +18,10 @@ import {
   deserialize,
   isMine,
   isShared,
+  mapEvents,
   mergeContent,
   mergeFile,
+  mergePicks,
   moveToMode,
   newId,
   paletteColors,
@@ -31,13 +34,15 @@ import {
   type CalendarData,
   type CalendarEvent,
   type Mode,
+  type Selection,
 } from './data'
 import { firstOfMonth, formatDay, monthLabel, monthOf, rangeLabel, today as getToday, type Day } from './dates'
 import { insertEvent } from './layout'
 import { changes, deleteMode as withoutMode, removeMode } from './merge'
+import { deleteSelection as withoutSelection, pickedEvents, selectionChanges } from './selections'
 import { canSignIn, finishSignIn, getAccount, hasServer, leaveLink, signOut, watchAccount } from './server'
 import { keepBeforeSync, loadView, saveView, visited, type Store } from './storage'
-import { ACCOUNT, startSync, type Status } from './sync'
+import { ACCOUNT, SELECTIONS, startSync, type Status } from './sync'
 
 interface Notice {
   text: string
@@ -45,6 +50,13 @@ interface Notice {
 }
 
 type Change = (data: CalendarData) => CalendarData
+
+/** Events being chosen on the calendar. */
+interface Picking {
+  picks: ReadonlySet<string>
+  /** The selection they are for, as it was at the start. Null for a new one. */
+  selection: Selection | null
+}
 
 /** While looking at a calendar that somebody shared, without having added it. */
 export interface Visit {
@@ -82,6 +94,8 @@ export function App({ store, visit, onLink }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(false)
+  const [picking, setPicking] = useState<Picking | null>(null)
+  const [naming, setNaming] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [account, setAccount] = useState(visit || !canSignIn ? null : getAccount)
   const [statuses, setStatuses] = useState<Record<string, Status>>({})
@@ -91,8 +105,11 @@ export function App({ store, visit, onLink }: Props) {
   // The mode of a view can be gone, deleted here or in another window: fall back to Me.
   const modeById = (id: string) =>
     data.modes.find((m) => m.id === id) ?? data.modes.find((m) => m.id === ME)!
-  /** The mode on screen, or null for All. */
-  const current = view.current === ALL ? null : modeById(view.current)
+  /** The selection on screen, if it is one. */
+  const selection = data.selections.find((s) => s.id === view.current) ?? null
+  /** The mode on screen, or null for All or a selection. */
+  const current = view.current === ALL || selection ? null : modeById(view.current)
+  const shown = current ?? selection
   /** Where new events go, and whose palette the footer shows. */
   const last = modeById(view.last)
   const home = current ?? (takesAll(last) ? last : modeById(ME))
@@ -102,7 +119,9 @@ export function App({ store, visit, onLink }: Props) {
 
   // Our own modes on the server. Signed out, they are only kept here.
   const synced = data.modes.filter((m) => m.sync?.account)
-  const unsent = () => synced.reduce((sum, m) => sum + changes(data, m).length, 0)
+  const unsent = () =>
+    synced.reduce((sum, m) => sum + changes(data, m).length, 0) +
+    data.selections.reduce((sum, s) => sum + (s.sync ? selectionChanges(data, s).length : 0), 0)
   function cloudStatus(): Status | null {
     if (visit || (!account && !synced.length)) return null
     if (!account) return { state: 'problem', message: 'You are signed out' }
@@ -117,11 +136,17 @@ export function App({ store, visit, onLink }: Props) {
 
   // An event being edited stays in sight even after picking another mode for it.
   const shownMode = current?.id
+  const shownPicks = useMemo(
+    () => selection && new Set(pickedEvents(data, selection.picks).map((e) => e.id)),
+    [data, selection],
+  )
   const editedId = editor?.draft.id
   const inView = useCallback(
-    (e: CalendarEvent) => !shownMode || e.mode === shownMode || e.id === editedId,
-    [shownMode, editedId],
+    (e: CalendarEvent) =>
+      e.id === editedId || (shownPicks ? shownPicks.has(e.id) : !shownMode || e.mode === shownMode),
+    [shownMode, shownPicks, editedId],
   )
+  const pickedCount = picking && pickedEvents(data, picking.picks).length
 
   /** The newest data. State is a render behind, and answers from the server can come at any time. */
   const newest = useRef(data)
@@ -217,6 +242,17 @@ export function App({ store, visit, onLink }: Props) {
     return () => clearTimeout(timer)
   }, [notice])
 
+  const isPicking = !!picking
+  useEffect(() => {
+    if (!isPicking) return
+    const onKey = (e: KeyboardEvent) => {
+      // One that closes a popover is not meant for this.
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) stopPicking.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isPicking])
+
   /** Any later change drops a pending Undo, which would otherwise be about something else. */
   function update(change: Change, notice: Notice | null = null) {
     const done = commit(change)
@@ -258,7 +294,7 @@ export function App({ store, visit, onLink }: Props) {
 
   function selectMode(id: string) {
     // New events made in All need a mode that takes them, whatever their day.
-    const mode = id === ALL ? null : modeById(id)
+    const mode = id === ALL || data.selections.some((s) => s.id === id) ? null : modeById(id)
     setView({ current: id, last: mode && takesAll(mode) ? id : view.last })
     setModesOpen(false)
     const days = mode && daysOf(mode)
@@ -285,13 +321,14 @@ export function App({ store, visit, onLink }: Props) {
         const rest = withoutMode(data, mode.id)
         if (!from || !to) return rest
         const move = (e: CalendarEvent) => settle(moveToMode(e, from, to), from, to)
-        return { ...rest, events: data.events.map((e) => (e.mode === mode.id ? move(e) : e)) }
+        const { events, selections } = mapEvents(data, (e) => (e.mode === mode.id ? move(e) : e))
+        return { ...rest, events, selections }
       },
       () => setView(view),
     )
     // Follow the events to where they went, unless something else is on screen.
     const next = moveTo ?? ME
-    if (home.id === mode.id) setView({ current: current ? next : ALL, last: next })
+    if (home.id === mode.id) setView({ current: current ? next : view.current, last: next })
   }
 
   /** Removes a mode that came with a link. */
@@ -305,6 +342,72 @@ export function App({ store, visit, onLink }: Props) {
       (data) => removeMode(data, mode.id),
       () => setView(view), // the link it was joined with lets us in again
     )
+  }
+
+  // ---- Choosing events ----
+
+  /** Starts choosing: for a new selection, or to change the one on screen. */
+  function startPicking(selection: Selection | null) {
+    setPicking({ picks: new Set(selection?.picks), selection })
+    setNotice(null)
+    // What is not in it yet has to be in sight.
+    if (selection) setView({ ...view, current: ALL })
+  }
+
+  const stopPicking = useRef(() => {})
+  stopPicking.current = () => {
+    setPicking(null)
+    setNaming(false)
+    if (picking?.selection) setView({ ...view, current: picking.selection.id })
+  }
+
+  function togglePick(event: CalendarEvent) {
+    if (!picking) return
+    if (!isMine(modeById(event.mode))) return setNotice({ text: 'Only your own events can be chosen' })
+    const picks = new Set(picking.picks)
+    if (!picks.delete(event.id)) picks.add(event.id)
+    setPicking({ ...picking, picks })
+    setNotice(null)
+  }
+
+  const patchSelection = (id: string, patch: (selection: Selection) => Partial<Selection>): Change => (data) => ({
+    ...data,
+    selections: data.selections.map((s) => (s.id === id ? { ...s, ...patch(s) } : s)),
+  })
+
+  function addSelection(name: string) {
+    if (!picking) return
+    const { picks } = picking
+    const used = new Set([...data.modes, ...data.selections].map((m) => m.color))
+    const color = colors.find((c) => !used.has(c)) ?? colors[data.selections.length % colors.length]!
+    const id = newId()
+    setPicking(null)
+    setNaming(false)
+    updateWithUndo(
+      `${name} added`,
+      (data) => ({
+        ...data,
+        selections: [...data.selections, { id, name, color, picks: pickedEvents(data, picks).map((e) => e.id) }],
+      }),
+      () => setView(view),
+    )
+    setView({ ...view, current: id })
+  }
+
+  function savePicks() {
+    if (!picking?.selection) return
+    const { id, name, picks: before } = picking.selection
+    const picks = [...picking.picks]
+    stopPicking.current()
+    if (picks.length === before.length && before.every((id) => picking.picks.has(id))) return
+    // Only what was changed here: it may have been changed on another device too.
+    updateWithUndo(`${name} changed`, patchSelection(id, (s) => ({ picks: mergePicks(picks, before, s.picks) })))
+  }
+
+  function deleteSelection({ id, name }: Selection) {
+    setModesOpen(false)
+    updateWithUndo(`${name} deleted`, (data) => withoutSelection(data, id), () => setView(view))
+    if (view.current === id) setView({ ...view, current: ALL })
   }
 
   async function leaveAccount() {
@@ -343,17 +446,16 @@ export function App({ store, visit, onLink }: Props) {
       if (!sameContent(event, original)) setNotice(lostNotice([event]))
       return
     }
-    const change: Change = (data) => ({
-      ...data,
-      events: original
-        ? data.events.map((e) => {
+    const change: Change = (data) =>
+      original
+        ? mapEvents(data, (e) => {
             if (e.id !== event.id) return e
             // Only what was changed in the editor: the rest may have been changed by others.
             return settle({ ...mergeContent(event, original, e), mode: mode.id }, modeById(e.mode), mode)
           })
-        : insertEvent(data.events, event, inView),
-    })
-    if (!current || mode === current) {
+        : { ...data, events: insertEvent(data.events, event, inView) }
+    // In a selection it stays, unless it becomes somebody else's.
+    if (selection ? isMine(mode) : !current || mode === current) {
       update(change)
       grid.current!.reveal(event.start, event.end, true)
     } else {
@@ -365,7 +467,13 @@ export function App({ store, visit, onLink }: Props) {
   function deleteEvent() {
     if (!editor) return
     const { id } = editor.draft
-    updateWithUndo('Event deleted', (data) => ({ ...data, events: data.events.filter((e) => e.id !== id) }))
+    if (selection) {
+      // The event itself is only deleted where it belongs.
+      const without = patchSelection(selection.id, ({ picks }) => ({ picks: picks.filter((p) => p !== id) }))
+      updateWithUndo(`Removed from ${selection.name}`, without)
+    } else {
+      updateWithUndo('Event deleted', (data) => ({ ...data, events: data.events.filter((e) => e.id !== id) }))
+    }
     setEditor(null)
   }
 
@@ -381,7 +489,7 @@ export function App({ store, visit, onLink }: Props) {
           const merged = mergeFile(data, parsed, home)
           const before = new Set(data.events)
           // Show everything that came in, even if it belongs to other modes.
-          if (current && merged.events.some((e) => !before.has(e) && e.mode !== current.id)) {
+          if (shown && merged.events.some((e) => !before.has(e) && e.mode !== shown.id)) {
             setView({ current: ALL, last: home.id })
           }
           return merged
@@ -403,6 +511,18 @@ export function App({ store, visit, onLink }: Props) {
     setSettingsOpen(false)
   }
 
+  function pickingHint() {
+    if (!picking) return
+    const events = pickedCount === 1 ? '1 event' : `${pickedCount} events`
+    if (picking.selection) return `${picking.selection.name}: ${events}`
+    return pickedCount ? `${events} chosen` : 'Choose the events to share'
+  }
+
+  function problemWith(id: string) {
+    const status = statuses[id]
+    return status?.state === 'problem' ? status.message : undefined
+  }
+
   // While editing, the grid shows the draft in place of the saved event.
   const events = !editor
     ? data.events
@@ -415,22 +535,37 @@ export function App({ store, visit, onLink }: Props) {
       <header>
         <h1 aria-live="polite">{monthLabel(month)}</h1>
         {visit ? (
-          <div className="text-button mode-button">
-            <i className="dot" style={{ background: current?.color }} />
-            <span>{current?.name}</span>
+          <div className="modes">
+            <div className="text-button mode-button">
+              <i className="dot" style={{ background: current?.color }} />
+              <span>{current?.name}</span>
+            </div>
           </div>
         ) : (
-          <button
-            type="button"
-            className="text-button mode-button"
-            aria-label={`Mode: ${current?.name ?? 'All'}`}
-            aria-haspopup="dialog"
-            onClick={() => setModesOpen(true)}
-          >
-            <i className="dot" style={{ background: current?.color }} />
-            <span>{current?.name ?? 'All'}</span>
-            <Chevron />
-          </button>
+          <div className="modes">
+            {canSignIn && (
+              <button
+                type="button"
+                className="text-button shared-button"
+                aria-pressed={isPicking}
+                title="Choose events for a new shared mode"
+                onClick={() => (picking ? stopPicking.current() : startPicking(null))}
+              >
+                Shared
+              </button>
+            )}
+            <button
+              type="button"
+              className="text-button mode-button"
+              aria-label={`Mode: ${shown?.name ?? 'All'}`}
+              aria-haspopup="dialog"
+              onClick={() => setModesOpen(true)}
+            >
+              <i className="dot" style={{ background: shown?.color }} />
+              <span>{shown?.name ?? 'All'}</span>
+              <Chevron />
+            </button>
+          </div>
         )}
         <nav aria-label="Month">
           <button type="button" className="icon-button" aria-label="Previous month" onClick={() => grid.current!.step(-1)}>
@@ -443,22 +578,44 @@ export function App({ store, visit, onLink }: Props) {
             <svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" /></svg>
           </button>
         </nav>
-        {!visit && (account || current?.sync?.link) && (
+        {!visit && (account || current?.sync?.link || (selection && canSignIn)) && (
           <button
             type="button"
             className="icon-button share-button"
             aria-label="Share"
             aria-haspopup="dialog"
-            title={current ? undefined : 'Choose one mode to share it'}
-            disabled={!current}
-            data-shared={(current && isShared(current)) || undefined}
+            title={shown ? undefined : 'Choose one mode to share it'}
+            disabled={!shown || isPicking}
+            data-shared={(current ? isShared(current) : selection?.sync?.shared) || undefined}
             data-behind={(status && status.state !== 'ok') || undefined}
             onClick={() => setShareOpen(true)}
           >
             <ShareIcon />
           </button>
         )}
-        {current && !canEdit(current) ? (
+        {picking ? (
+          <button
+            type="button"
+            className="add-button"
+            data-picking
+            style={{ background: accent, color: inkFor(accent) }}
+            disabled={!picking.selection && !pickedCount}
+            onClick={() => (picking.selection ? savePicks() : setNaming(true))}
+          >
+            {picking.selection ? 'Done' : 'Add'}
+          </button>
+        ) : selection ? (
+          <button
+            type="button"
+            className="add-button"
+            aria-label="± Event"
+            title="Add or remove events"
+            style={{ background: accent, color: inkFor(accent) }}
+            onClick={() => startPicking(selection)}
+          >
+            ±<span> Event</span>
+          </button>
+        ) : current && !canEdit(current) ? (
           <span className="view-only">View only</span>
         ) : (
           <button
@@ -480,18 +637,24 @@ export function App({ store, visit, onLink }: Props) {
         events={events}
         inView={inView}
         colorOf={(e) => resolveColor(e.color, paletteColors(modeById(e.mode)))}
-        canEdit={(event) => (event ? canEditEvent(event, modeById(event.mode)) : canEdit(home))}
+        canEdit={(event) => !picking && (event ? canEditEvent(event, modeById(event.mode)) : !selection && canEdit(home))}
         days={current && daysOf(current)}
         limits={(event) => daysOf(event ? modeById(event.mode) : home)}
         draftFor={draftFor}
         onMonth={setMonth}
         onCreate={(draft) => setEditor({ draft, original: null })}
         onChange={(change) => update((data) => ({ ...data, events: change(data.events) }))}
-        onOpen={(event) => setEditor({ draft: event, original: event })}
+        onOpen={(event) => (picking ? togglePick(event) : setEditor({ draft: event, original: event }))}
+        picked={picking ? (event) => (isMine(modeById(event.mode)) ? picking.picks.has(event.id) : null) : undefined}
       />
 
       <footer>
-        <div className="swatches" role="group" aria-label="Color for new events" hidden={!canEdit(home)}>
+        <div
+          className="swatches"
+          role="group"
+          aria-label="Color for new events"
+          hidden={!!selection || isPicking || !canEdit(home)}
+        >
           {colors.map((color, slot) => (
             <button
               key={slot}
@@ -506,7 +669,7 @@ export function App({ store, visit, onLink }: Props) {
           ))}
         </div>
         <div className="notice" role="status">
-          {notice?.text ?? (visit && current && hintFor(visit, current))}
+          {notice?.text ?? (visit && current ? hintFor(visit, current) : pickingHint())}
           {notice?.action && (
             <button type="button" className="text-button strong" onClick={notice.action.run}>
               {notice.action.label}
@@ -517,8 +680,13 @@ export function App({ store, visit, onLink }: Props) {
               Add to my modes
             </button>
           )}
+          {picking && !notice?.action && (
+            <button type="button" className="text-button strong" onClick={() => stopPicking.current()}>
+              Cancel
+            </button>
+          )}
         </div>
-        {cloud && (
+        {cloud && !picking && (
           <button
             type="button"
             className="icon-button cloud-button"
@@ -533,7 +701,7 @@ export function App({ store, visit, onLink }: Props) {
           <button type="button" className="text-button palette-button" onClick={visit.onClose}>
             My calendar
           </button>
-        ) : (
+        ) : picking ? null : (
           <button type="button" className="text-button palette-button" onClick={() => setSettingsOpen(true)}>
             {current ? (
               `${home.palette} palette`
@@ -561,6 +729,7 @@ export function App({ store, visit, onLink }: Props) {
           savedIn={editor.original?.mode ?? current?.id ?? null}
           modes={visit ? data.modes.filter((m) => m === current) : data.modes}
           colors={paletteColors(modeById(editor.draft.mode))}
+          deleteLabel={selection ? 'Remove' : 'Delete'}
           onDraft={(draft) => setEditor({ ...editor, draft })}
           onSave={saveEditor}
           onCancel={() => setEditor(null)}
@@ -571,24 +740,39 @@ export function App({ store, visit, onLink }: Props) {
         <ModeMenu
           modes={data.modes}
           events={data.events}
-          current={current?.id ?? ALL}
+          selections={data.selections}
+          current={shown?.id ?? ALL}
+          lookOnly={isPicking}
           template={home}
           colors={colors}
           onSelect={selectMode}
           onSave={saveMode}
           onDelete={deleteMode}
           onLeave={leave}
+          onSaveSelection={({ id, name, color }) => update(patchSelection(id, () => ({ name, color })))}
+          onDeleteSelection={deleteSelection}
           onLink={(token) => onLink?.(token)}
           onClose={() => setModesOpen(false)}
         />
       )}
-      {shareOpen && current && (
+      {naming && picking && <NewSelection onAdd={addSelection} onClose={() => setNaming(false)} />}
+      {shareOpen && shown && (
         <ShareMenu
-          mode={current}
+          mode={shown}
+          isSelection={!!selection}
+          obstacle={problemWith(selection && !selection.sync ? SELECTIONS : ACCOUNT)}
           status={status}
-          unsent={current.sync?.link ? changes(data, current).length : 0}
+          unsent={current?.sync?.link ? changes(data, current).length : 0}
           suggested={{ first: firstOfMonth(month), last: firstOfMonth(month + 1) - 1 }}
-          onLeave={() => leave(current)}
+          onSignIn={
+            account || current
+              ? undefined
+              : () => {
+                  setShareOpen(false)
+                  setCloudOpen(true)
+                }
+          }
+          onLeave={() => current && leave(current)}
           onClose={() => setShareOpen(false)}
         />
       )}

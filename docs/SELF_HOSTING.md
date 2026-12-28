@@ -119,23 +119,25 @@ From now on, every change you commit to `main` is published by itself.
 
 ## 5. Set up the database
 
-The database rules are in one SQL file. You run it once.
+The database rules are in two SQL files. You run each of them once, in this order.
 
-1. In your fork, open [`supabase/migrations`](../supabase/migrations) and then the file `20261227000000_sync_and_sharing.sql`. Copy all of it with the copy icon (**Copy raw file**).
+1. In your fork, open [`supabase/migrations`](../supabase/migrations) and then the first file, `20261227000000_sync_and_sharing.sql`. Copy all of it with the copy icon (**Copy raw file**).
 2. In your Supabase project, open the [**SQL Editor**](https://supabase.com/dashboard/project/_/sql/new), paste it and choose **Run**. If the editor warns about deleting data, you can continue: the script contains clean-up rules, and your database is still empty.
 
    It worked if the result is a single number under `schedule`. Do not run the file again. A second run stops with `relation "cloud_users" already exists` and changes nothing.
 
-3. Open a new query and run this check. Every row must say `true`.
+3. Do the same with the second file, `20261228000000_selections.sql`, in a new query. It worked if the result is **Success. No rows returned**.
+4. Open a new query and run this check. Every row must say `true`.
 
    ```sql
    select 'Tables are locked' as "check",
-          count(*) = 6 and bool_and(relrowsecurity) and not bool_or(
+          count(*) = 7 and bool_and(relrowsecurity) and not bool_or(
             has_table_privilege('anon', oid, 'select, insert, update, delete') or
             has_table_privilege('authenticated', oid, 'select, insert, update, delete')) as ok
    from pg_class
    where oid in ('private.cloud_users'::regclass, 'public.calendars'::regclass, 'public.events'::regclass,
-                 'public.share_links'::regclass, 'public.members'::regclass, 'public.applied_ops'::regclass)
+                 'public.share_links'::regclass, 'public.members'::regclass, 'public.applied_ops'::regclass,
+                 'public.selected_events'::regclass)
    union all
    select 'Sign-up check is installed',
           has_function_privilege('supabase_auth_admin', 'public.check_new_user(jsonb)', 'execute')
@@ -144,7 +146,7 @@ The database rules are in one SQL file. You run it once.
           exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active);
    ```
 
-4. Allow your own Google account. Write the address in lower case, and run it here only: it does not belong in your repository.
+5. Allow your own Google account. Write the address in lower case, and run it here only: it does not belong in your repository.
 
    ```sql
    insert into private.cloud_users (email) values ('you@gmail.com');
@@ -275,7 +277,7 @@ The check only runs when a browser opens a share link for the first time. If som
 
 ## Who can do what
 
-The SQL file from step 5 sets all of this up. There is nothing to configure by hand.
+The SQL files from step 5 set all of this up. There is nothing to configure by hand.
 
 | Who | Can |
 | --- | --- |
@@ -331,7 +333,7 @@ Checked in December 2026. The linked pages have the current numbers.
 | Cloudflare | [20 widgets, unlimited checks](https://developers.cloudflare.com/turnstile/plans/) | One widget is enough |
 | GitHub Pages | [100 GB traffic a month, no commercial services](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | With a free account the repository has to stay public |
 
-The app has limits of its own: 5,000 events and 1,000,000 characters per mode, 20 links per mode, 200 people per link.
+The app has limits of its own: 5,000 events and 1,000,000 characters per mode, 20 links per mode, 200 people per link. A mode made with **Shared** can hold up to 5,000 chosen events.
 
 As long as you stay on the free plans, going over a limit does not cost money. The service is restricted instead.
 

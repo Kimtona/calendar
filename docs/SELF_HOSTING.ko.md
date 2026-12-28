@@ -119,23 +119,25 @@ Mini Calendar 전체를 자신의 무료 계정으로 운영하는 방법입니�
 
 ## 5. 데이터베이스 준비하기
 
-데이터베이스에 필요한 내용은 SQL 파일 하나에 모두 있습니다. 한 번만 실행합니다.
+데이터베이스에 필요한 내용은 SQL 파일 두 개에 있습니다. 아래 순서대로 한 번씩만 실행합니다.
 
-1. 내 Fork에서 [`supabase/migrations`](../supabase/migrations)를 열고 `20261227000000_sync_and_sharing.sql` 파일로 들어갑니다. 복사 아이콘(**Copy raw file**)으로 전체를 복사합니다.
+1. 내 Fork에서 [`supabase/migrations`](../supabase/migrations)를 열고 첫 번째 파일 `20261227000000_sync_and_sharing.sql`로 들어갑니다. 복사 아이콘(**Copy raw file**)으로 전체를 복사합니다.
 2. Supabase 프로젝트의 [**SQL Editor**](https://supabase.com/dashboard/project/_/sql/new)에 붙여넣고 **Run**을 누릅니다. 데이터 삭제에 관한 경고가 나오면 계속해도 됩니다. 스크립트에 정리 규칙이 들어 있어서 나오는 것이고, 데이터베이스는 아직 비어 있습니다.
 
    결과로 `schedule` 아래에 숫자 하나가 나오면 성공입니다. 이 파일은 다시 실행하지 마세요. 두 번째 실행은 `relation "cloud_users" already exists`라는 오류로 멈추고 아무것도 바꾸지 않습니다.
 
-3. 새 쿼리를 열고 아래 확인용 SQL을 실행합니다. 모든 줄이 `true`여야 합니다.
+3. 새 쿼리에서 두 번째 파일 `20261228000000_selections.sql`도 같은 방법으로 실행합니다. **Success. No rows returned**가 나오면 성공입니다.
+4. 새 쿼리를 열고 아래 확인용 SQL을 실행합니다. 모든 줄이 `true`여야 합니다.
 
    ```sql
    select 'Tables are locked' as "check",
-          count(*) = 6 and bool_and(relrowsecurity) and not bool_or(
+          count(*) = 7 and bool_and(relrowsecurity) and not bool_or(
             has_table_privilege('anon', oid, 'select, insert, update, delete') or
             has_table_privilege('authenticated', oid, 'select, insert, update, delete')) as ok
    from pg_class
    where oid in ('private.cloud_users'::regclass, 'public.calendars'::regclass, 'public.events'::regclass,
-                 'public.share_links'::regclass, 'public.members'::regclass, 'public.applied_ops'::regclass)
+                 'public.share_links'::regclass, 'public.members'::regclass, 'public.applied_ops'::regclass,
+                 'public.selected_events'::regclass)
    union all
    select 'Sign-up check is installed',
           has_function_privilege('supabase_auth_admin', 'public.check_new_user(jsonb)', 'execute')
@@ -144,7 +146,7 @@ Mini Calendar 전체를 자신의 무료 계정으로 운영하는 방법입니�
           exists (select 1 from cron.job where jobname = 'clean-up-calendars' and active);
    ```
 
-4. 내 Google 계정을 허용합니다. 주소는 소문자로 쓰고, 여기에서만 실행하세요. 저장소에는 넣지 않습니다.
+5. 내 Google 계정을 허용합니다. 주소는 소문자로 쓰고, 여기에서만 실행하세요. 저장소에는 넣지 않습니다.
 
    ```sql
    insert into private.cloud_users (email) values ('you@gmail.com');
@@ -275,7 +277,7 @@ Google 로그인 화면에는 앱 이름 대신 `PROJECT-ID.supabase.co`가 나�
 
 ## 접근 권한
 
-5단계의 SQL 파일이 모두 설정합니다. 직접 설정할 것은 없습니다.
+5단계의 SQL 파일들이 모두 설정합니다. 직접 설정할 것은 없습니다.
 
 | 누가 | 할 수 있는 일 |
 | --- | --- |
@@ -331,7 +333,7 @@ delete from private.cloud_users where email = 'someone@gmail.com';
 | Cloudflare | [위젯 20개, 확인 횟수 무제한](https://developers.cloudflare.com/turnstile/plans/) | 위젯은 하나면 충분합니다 |
 | GitHub Pages | [월 전송량 100GB, 상업용 서비스 금지](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | 무료 계정에서는 저장소를 공개로 두어야 합니다 |
 
-앱 자체의 한도도 있습니다. Mode마다 일정 5,000개와 글자 1,000,000자, 링크 20개까지이고, 링크마다 200명까지입니다.
+앱 자체의 한도도 있습니다. Mode마다 일정 5,000개와 글자 1,000,000자, 링크 20개까지이고, 링크마다 200명까지입니다. **Shared**로 만든 Mode에는 일정을 5,000개까지 고를 수 있습니다.
 
 무료 플랜을 유지하는 한 한도를 넘어도 요금이 청구되지 않고 서비스가 제한됩니다.
 

@@ -69,6 +69,8 @@ interface Props {
   onCreate: (draft: CalendarEvent) => void
   onChange: (change: Change) => void
   onOpen: (event: CalendarEvent) => void
+  /** While events are being chosen: whether this one is, or null if it cannot be. */
+  picked?: (event: CalendarEvent) => boolean | null
 }
 
 const unchanged: Change = (events) => events
@@ -437,6 +439,7 @@ export function CalendarGrid(props: Props) {
   function renderBar({ event, column, span, lane, startsHere, endsHere }: Segment) {
     const color = props.colorOf(event)
     const locked = !props.canEdit(event)
+    const picked = props.picked?.(event)
     const title = event.title || 'Untitled'
     const dates =
       event.start === event.end
@@ -458,6 +461,8 @@ export function CalendarGrid(props: Props) {
         data-end={endsHere || undefined}
         data-locked={locked || undefined}
         data-active={drag?.id === event.id || undefined}
+        data-picked={picked === null ? 'never' : picked}
+        aria-pressed={picked ?? undefined}
         aria-label={`${title}, ${dates}`}
         style={style}
         onPointerDown={(e) => beginDrag(e, 'bar', event)}
@@ -465,6 +470,11 @@ export function CalendarGrid(props: Props) {
       >
         {startsHere && !locked && (
           <i className="handle" data-side="start" onPointerDown={(e) => beginDrag(e, 'start', event)} />
+        )}
+        {picked && startsHere && (
+          <svg className="check" viewBox="0 0 16 16" aria-hidden>
+            <path d="m3.5 8.5 3 3 6-6.5" />
+          </svg>
         )}
         <span className="bar-title">{title}</span>
         {endsHere && !locked && (

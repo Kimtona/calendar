@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import type { Days, Mode } from './data'
+import type { Days, Joined, Role } from './data'
 import { formatDay, parseDay, rangeLabel } from './dates'
 import {
   createLink,
@@ -19,7 +19,14 @@ const LABELS = { viewer: 'Can view', editor: 'Can edit' }
 const UNREACHABLE = 'Couldn’t reach the server. Try again.'
 
 interface Props {
-  mode: Mode
+  /** A mode or a selection. */
+  mode: { name: string; sync?: { id: string; role?: Role; link?: Joined } }
+  /** Its events are chosen ones, so its links can only be used to look at them. */
+  isSelection: boolean
+  /** Why it cannot be shared at the moment. */
+  obstacle?: string
+  /** Not signed in: leads to where that can be done. */
+  onSignIn?: () => void
   status: Status | undefined
   /** Changes that have not reached the server. */
   unsent: number
@@ -57,10 +64,11 @@ function LinkForm(props: {
   initial: LinkOptions
   suggested: Days
   busy: boolean
+  viewOnly: boolean
   /** Whether something was changed that can be saved. */
   onChange: (link: LinkOptions | null) => void
 }) {
-  const { initial, suggested, busy, onChange } = props
+  const { initial, suggested, busy, viewOnly, onChange } = props
   const [role, setRole] = useState(initial.role)
   const [custom, setCustom] = useState(!!initial.days)
   const [from, setFrom] = useState(formatDay((initial.days ?? suggested).first))
@@ -78,18 +86,20 @@ function LinkForm(props: {
 
   return (
     <fieldset className="rows" disabled={busy}>
-      <label className="row">
-        <span>Permission</span>
-        <Pick
-          label="Permission"
-          value={role}
-          options={[
-            { value: 'viewer', label: LABELS.viewer },
-            { value: 'editor', label: LABELS.editor },
-          ]}
-          onChange={(value) => setRole(value as Link['role'])}
-        />
-      </label>
+      {!viewOnly && (
+        <label className="row">
+          <span>Permission</span>
+          <Pick
+            label="Permission"
+            value={role}
+            options={[
+              { value: 'viewer', label: LABELS.viewer },
+              { value: 'editor', label: LABELS.editor },
+            ]}
+            onChange={(value) => setRole(value as Link['role'])}
+          />
+        </label>
+      )}
       <label className="row">
         <span>Date range</span>
         <Pick
@@ -129,7 +139,8 @@ function LinkForm(props: {
   )
 }
 
-export function ShareMenu({ mode, status, unsent, suggested, onLeave, onClose }: Props) {
+export function ShareMenu(props: Props) {
+  const { mode, isSelection, obstacle, status, unsent, suggested, onSignIn, onLeave, onClose } = props
   /** The link on screen, 'new' for one that is not made yet, or null for the list. */
   const [page, setPage] = useState<Link | 'new' | null>(null)
   const [draft, setDraft] = useState<LinkOptions | null>(null)
@@ -209,6 +220,7 @@ export function ShareMenu({ mode, status, unsent, suggested, onLeave, onClose }:
             initial={{ role: 'viewer', days: null, notes: false }}
             suggested={suggested}
             busy={busy}
+            viewOnly={isSelection}
             onChange={setDraft}
           />
           <div className="actions">
@@ -232,7 +244,14 @@ export function ShareMenu({ mode, status, unsent, suggested, onLeave, onClose }:
       return (
         <div>
           <h2>Link</h2>
-          <LinkForm key={page.id} initial={page} suggested={suggested} busy={busy} onChange={setDraft} />
+          <LinkForm
+            key={page.id}
+            initial={page}
+            suggested={suggested}
+            busy={busy}
+            viewOnly={isSelection}
+            onChange={setDraft}
+          />
           <p className="lined">
             {page.people === 0
               ? 'Nobody has opened this link yet.'
@@ -259,16 +278,37 @@ export function ShareMenu({ mode, status, unsent, suggested, onLeave, onClose }:
       )
     }
 
+    if (onSignIn) {
+      return (
+        <div>
+          <h2>Share {mode.name}</h2>
+          <p>Links need cloud sync. Only you have to sign in, not the people you share with.</p>
+          <div className="actions">
+            <button type="button" className="text-button" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="text-button strong" onClick={onSignIn}>
+              Cloud sync
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div>
         <h2>Share {mode.name}</h2>
         <p>
           {!calendar
-            ? 'This mode has to be synced before it can be shared. That usually takes a moment.'
+            ? obstacle
+              ? `${obstacle}.`
+              : 'This mode has to be synced before it can be shared. That usually takes a moment.'
             : links?.length
               ? 'Links work until you turn them off, whatever dates they show.'
               : links
-                ? 'Only you can see this mode. Whoever gets a link sees what you choose, without signing in.'
+                ? isSelection
+                  ? 'Only you can see this mode. Whoever gets a link sees the events in it and no others, without signing in.'
+                  : 'Only you can see this mode. Whoever gets a link sees what you choose, without signing in.'
                 : 'Loading…'}
         </p>
         {!!links?.length && (

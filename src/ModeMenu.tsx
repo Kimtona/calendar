@@ -2,16 +2,19 @@ import { useState } from 'react'
 import { HexInput } from './HexInput'
 import { Pick } from './Pick'
 import { Popover } from './Popover'
-import { ALL, ME, isMine, isShared, newId, takesAll, type CalendarEvent, type Mode } from './data'
+import { ALL, ME, isMine, isShared, newId, takesAll, type CalendarEvent, type Mode, type Selection } from './data'
 import { hasServer, tokenIn } from './server'
 
-const NAME_LENGTH = 30
+export const NAME_LENGTH = 30
 
 interface Props {
   modes: Mode[]
   events: CalendarEvent[]
-  /** A mode id, or ALL. */
+  selections: Selection[]
+  /** The id of a mode or selection, or ALL. */
   current: string
+  /** While events are being chosen, it is only for looking around. */
+  lookOnly: boolean
   /** A new mode starts with this one's palette. */
   template: Mode
   /** Colours offered for the dot. */
@@ -21,6 +24,8 @@ interface Props {
   /** Moves the mode's events to another mode, or deletes them when `moveTo` is null. */
   onDelete: (mode: Mode, moveTo: string | null) => void
   onLeave: (mode: Mode) => void
+  onSaveSelection: (selection: Selection) => void
+  onDeleteSelection: (selection: Selection) => void
   /** A share link was entered in place of a name. */
   onLink: (token: string) => void
   onClose: () => void
@@ -30,6 +35,8 @@ type Page =
   | { name: 'list' }
   | { name: 'edit'; draft: Mode; isNew: boolean }
   | { name: 'delete'; mode: Mode; moveTo: string }
+  | { name: 'edit selection'; draft: Selection }
+  | { name: 'delete selection'; selection: Selection }
 
 export const ShareIcon = () => (
   <svg className="share-icon" viewBox="0 0 16 16" aria-hidden>
@@ -41,7 +48,8 @@ export const ShareIcon = () => (
 )
 
 export function ModeMenu(props: Props) {
-  const { modes, events, current, template, colors, onSelect, onSave, onDelete, onLeave, onLink, onClose } = props
+  const { modes, events, selections, current, lookOnly, template, colors } = props
+  const { onSelect, onSave, onDelete, onLeave, onSaveSelection, onDeleteSelection, onLink, onClose } = props
   const [page, setPage] = useState<Page>({ name: 'list' })
 
   function addMode() {
@@ -53,6 +61,12 @@ export function ModeMenu(props: Props) {
   }
 
   function saveDraft() {
+    if (page.name === 'edit selection') {
+      const { draft } = page
+      const name = draft.name.trim() || selections.find((s) => s.id === draft.id)?.name
+      if (name) onSaveSelection({ ...draft, name })
+      return onClose()
+    }
     if (page.name !== 'edit') return
     const token = page.isNew && hasServer && tokenIn(page.draft.name)
     if (token) return onLink(token)
@@ -70,7 +84,7 @@ export function ModeMenu(props: Props) {
     setPage({ name: 'delete', mode, moveTo: personal?.id ?? ALL })
   }
 
-  function option(id: string, name: string, mode?: Mode) {
+  function option(id: string, name: string, color?: string, shared?: boolean) {
     return (
       <button
         type="button"
@@ -79,11 +93,54 @@ export function ModeMenu(props: Props) {
         onClick={() => onSelect(id)}
       >
         <span className="mode-name">
-          <i className="dot" style={{ background: mode?.color }} />
+          <i className="dot" style={{ background: color }} />
           <span>{name}</span>
-          {mode && isShared(mode) && <ShareIcon />}
+          {shared && <ShareIcon />}
         </span>
       </button>
+    )
+  }
+
+  function row({ id, name, color }: Mode | Selection, shared: boolean | undefined, edit: Page) {
+    return (
+      <div key={id} className="mode-row">
+        {option(id, name, color, shared)}
+        {!lookOnly && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={`Edit ${name}`}
+            onClick={() => setPage(edit)}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden>
+              <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" />
+            </svg>
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  function colorRow(value: string, onChange: (color: string) => void) {
+    return (
+      <div className="rows">
+        <div className="row">
+          <div className="swatches" role="group" aria-label="Mode color">
+            {colors.map((color, i) => (
+              <button
+                key={i}
+                type="button"
+                className="swatch"
+                style={{ background: color }}
+                aria-label={`Color ${i + 1}, ${color}`}
+                aria-pressed={value === color}
+                onClick={() => onChange(color)}
+              />
+            ))}
+          </div>
+          <HexInput label="HEX color" value={value} onChange={onChange} />
+        </div>
+      </div>
     )
   }
 
@@ -110,24 +167,7 @@ export function ModeMenu(props: Props) {
             value={draft.name}
             onChange={(e) => setDraft({ name: e.target.value })}
           />
-          <div className="rows">
-            <div className="row">
-              <div className="swatches" role="group" aria-label="Mode color">
-                {colors.map((color, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    className="swatch"
-                    style={{ background: color }}
-                    aria-label={`Color ${i + 1}, ${color}`}
-                    aria-pressed={draft.color === color}
-                    onClick={() => setDraft({ color })}
-                  />
-                ))}
-              </div>
-              <HexInput label="HEX color" value={draft.color} onChange={(color) => setDraft({ color })} />
-            </div>
-          </div>
+          {colorRow(draft.color, (color) => setDraft({ color }))}
           <div className="actions">
             {!isMine(draft) ? (
               <button type="button" className="text-button" onClick={() => onLeave(draft)}>
@@ -191,31 +231,80 @@ export function ModeMenu(props: Props) {
       )
     }
 
+    if (page.name === 'edit selection') {
+      const { draft } = page
+      const isLinked = !!draft.sync?.shared
+      return (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            saveDraft()
+          }}
+        >
+          <input
+            className="title-input"
+            aria-label="Mode name"
+            placeholder="Mode name"
+            autoFocus
+            autoComplete="off"
+            maxLength={NAME_LENGTH}
+            value={draft.name}
+            onChange={(e) => setPage({ ...page, draft: { ...draft, name: e.target.value } })}
+          />
+          {colorRow(draft.color, (color) => setPage({ ...page, draft: { ...draft, color } }))}
+          <div className="actions">
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                const selection = selections.find((s) => s.id === draft.id) ?? draft
+                if (isLinked) setPage({ name: 'delete selection', selection })
+                else onDeleteSelection(selection)
+              }}
+            >
+              Delete
+            </button>
+            <button type="submit" className="text-button strong">
+              Done
+            </button>
+          </div>
+        </form>
+      )
+    }
+
+    if (page.name === 'delete selection') {
+      const { selection } = page
+      return (
+        <div>
+          <h2>Delete {selection.name} for everyone?</h2>
+          <p>Its links stop working. The events stay in your other modes.</p>
+          <div className="actions">
+            <button type="button" className="text-button" onClick={() => setPage({ name: 'list' })}>
+              Cancel
+            </button>
+            <button type="button" className="text-button strong" onClick={() => onDeleteSelection(selection)}>
+              Delete
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div>
         <div className="mode-list" role="group" aria-label="Mode">
           {option(ALL, 'All')}
-          {modes.map((mode) => (
-            <div key={mode.id} className="mode-row">
-              {option(mode.id, mode.name, mode)}
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={`Edit ${mode.name}`}
-                onClick={() => setPage({ name: 'edit', draft: mode, isNew: false })}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden>
-                  <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" />
-                </svg>
-              </button>
-            </div>
-          ))}
+          {modes.map((mode) => row(mode, isShared(mode), { name: 'edit', draft: mode, isNew: false }))}
+          {selections.length > 0 && <hr />}
+          {selections.map((s) => row(s, s.sync?.shared, { name: 'edit selection', draft: s }))}
         </div>
-        <div className="actions">
-          <button type="button" className="text-button" onClick={addMode}>
-            + New mode
-          </button>
-        </div>
+        {!lookOnly && (
+          <div className="actions">
+            <button type="button" className="text-button" onClick={addMode}>
+              + New mode
+            </button>
+          </div>
+        )}
       </div>
     )
   }
@@ -226,7 +315,7 @@ export function ModeMenu(props: Props) {
       anchor=".mode-button"
       align="end"
       onEscape={() => (page.name === 'list' ? onClose() : setPage({ name: 'list' }))}
-      onDismiss={page.name === 'edit' ? saveDraft : onClose}
+      onDismiss={page.name.startsWith('edit') ? saveDraft : onClose}
     >
       {renderPage()}
     </Popover>
