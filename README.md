@@ -108,6 +108,18 @@ Export 파일에는 모든 Mode가 들어 있지만 계정과 공유 링크 정�
 Import는 다른 사람이 볼 수 있는 Mode를 건드리지 않습니다. 파일에 그 Mode가 있으면 별도의 개인 사본으로 추가됩니다.
 일정의 표시 순서는 JSON의 `events` 순서로 저장되며, 이전 버전에서 내보낸 파일도 그대로 가져올 수 있습니다.
 
+## 직접 운영하기 (Self-hosting)
+
+이 사이트의 서버를 쓰지 않고, 자신의 무료 계정으로 동기화와 공유까지 모든 기능을 운영할 수 있습니다. 개발 경험이 없어도 따라 할 수 있게 단계별로 정리했습니다.
+
+**→ [한국어 가이드](docs/SELF_HOSTING.ko.md)** · **[English guide](docs/SELF_HOSTING.md)**
+
+You can run your own copy, including sync and sharing, on your own free accounts.
+
+> [!IMPORTANT]
+> Fork한 직후의 `server.json`은 이 사이트의 서버를 가리킵니다. 배포하기 전에 가이드에 따라 먼저 비우고, 비밀 키는 저장소에 넣지 마세요.
+> A new fork still points to this site's server. Empty `server.json` before you publish, and never commit a secret key.
+
 ## 개발
 
 React, TypeScript, Vite로 만들었습니다.

@@ -1,5 +1,7 @@
 # 동기화·공유 서버 설정
 
+> 이 문서는 원본 사이트(`kimtona.github.io/calendar`)의 설정 기록입니다. 자신의 캘린더를 운영하려면 [직접 운영하기 가이드](SELF_HOSTING.ko.md)([English](SELF_HOSTING.md))를 따르세요.
+
 Cloud sync와 공유는 [Supabase](https://supabase.com) 프로젝트 하나와 Google 로그인을 사용합니다. 둘 다 무료 범위로 충분합니다.
 순서대로 하면 됩니다. Google과 Supabase가 서로의 값을 필요로 해서 두 사이트를 한 번 오갑니다.
 
