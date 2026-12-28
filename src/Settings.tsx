@@ -1,9 +1,11 @@
 import { useRef } from 'react'
 import { HexInput } from './HexInput'
+import { Pick } from './Pick'
 import { Popover } from './Popover'
 import { PALETTE_NAMES, PRESETS, type PaletteName } from './colors'
 import type { PaletteSettings } from './data'
 import { canSignIn } from './server'
+import { EVENT_SIZES, type EventSize } from './storage'
 
 interface Props {
   settings: PaletteSettings
@@ -11,6 +13,8 @@ interface Props {
   fixed: boolean
   onPalette: (palette: PaletteName) => void
   onCustomColors: (colors: string[]) => void
+  eventSize: EventSize
+  onEventSize: (size: EventSize) => void
   onImport: (file: File) => void
   onExport: () => void
   /** Leads to signing in. Absent when signed in already, or without a server. */
@@ -18,7 +22,18 @@ interface Props {
   onClose: () => void
 }
 
-export function Settings({ settings, fixed, onPalette, onCustomColors, onImport, onExport, onSync, onClose }: Props) {
+export function Settings({
+  settings,
+  fixed,
+  onPalette,
+  onCustomColors,
+  eventSize,
+  onEventSize,
+  onImport,
+  onExport,
+  onSync,
+  onClose,
+}: Props) {
   const file = useRef<HTMLInputElement>(null)
 
   return (
@@ -57,6 +72,17 @@ export function Settings({ settings, fixed, onPalette, onCustomColors, onImport,
             ))}
           </div>
         )}
+        <div className="rows">
+          <label className="row">
+            <span>Event font size</span>
+            <Pick
+              label="Event font size"
+              value={eventSize}
+              options={EVENT_SIZES.map((size) => ({ value: size, label: size }))}
+              onChange={(size) => onEventSize(size as EventSize)}
+            />
+          </label>
+        </div>
         {onSync && (
           <div className="actions">
             <button type="button" className="text-button" onClick={onSync}>

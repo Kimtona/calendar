@@ -23,6 +23,7 @@ const OLD_KEY = 'calendar'
 /** What OLD_KEY held when its events were last taken over. */
 const TAKEN_KEY = 'calendar.v2'
 const VIEW_KEY = 'calendar.view'
+const EVENT_SIZE_KEY = 'calendar.event-size'
 /** Everything as it was before it first met the calendars of an account, as an export file. */
 const BEFORE_KEY = 'calendar.before-sync'
 /** Calendars opened with a link are kept apart from our own, one key each. */
@@ -319,6 +320,27 @@ export function loadView(): View {
 export function saveView(view: View) {
   try {
     localStorage.setItem(VIEW_KEY, JSON.stringify(view))
+  } catch {
+    /* only a convenience */
+  }
+}
+
+/** How large the titles of events are. For this device only, as screens differ. */
+export const EVENT_SIZES = ['Small', 'Medium', 'Large'] as const
+export type EventSize = (typeof EVENT_SIZES)[number]
+
+export function loadEventSize(): EventSize {
+  try {
+    const saved = localStorage.getItem(EVENT_SIZE_KEY)
+    return EVENT_SIZES.find((size) => size === saved) ?? 'Medium'
+  } catch {
+    return 'Medium'
+  }
+}
+
+export function saveEventSize(size: EventSize) {
+  try {
+    localStorage.setItem(EVENT_SIZE_KEY, size)
   } catch {
     /* only a convenience */
   }

@@ -43,7 +43,7 @@ import { insertEvent } from './layout'
 import { changes, deleteMode as withoutMode, leaveMode, removeMode } from './merge'
 import { deleteSelection as withoutSelection, pickedEvents, selectionChanges } from './selections'
 import { canSignIn, finishSignIn, getAccount, hasServer, leaveLink, signOut, watchAccount } from './server'
-import { keepBeforeSync, loadView, saveView, visited, type Store } from './storage'
+import { keepBeforeSync, loadEventSize, loadView, saveEventSize, saveView, visited, type Store } from './storage'
 import { ACCOUNT, SELECTIONS, SEVERAL, startSync, type Status } from './sync'
 
 interface Notice {
@@ -105,6 +105,7 @@ export function App({ store, visit, onLink }: Props) {
   const [editor, setEditor] = useState<Editing | null>(null)
   const [modesOpen, setModesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [eventSize, setEventSize] = useState(loadEventSize)
   const [shareOpen, setShareOpen] = useState(false)
   const [cloudOpen, setCloudOpen] = useState(false)
   const [picking, setPicking] = useState<Picking | null>(null)
@@ -592,7 +593,7 @@ export function App({ store, visit, onLink }: Props) {
       : data.events.map((e) => (e.id === editor.draft.id ? editor.draft : e))
 
   return (
-    <main className="calendar">
+    <main className="calendar" data-event-size={eventSize}>
       <header>
         <h1 aria-live="polite">{monthLabel(month)}</h1>
         {visit ? (
@@ -857,6 +858,11 @@ export function App({ store, visit, onLink }: Props) {
           fixed={!isMine(home)}
           onPalette={(palette) => updateMode({ palette })}
           onCustomColors={(customColors) => updateMode({ customColors })}
+          eventSize={eventSize}
+          onEventSize={(size) => {
+            setEventSize(size)
+            saveEventSize(size)
+          }}
           onImport={importFile}
           onExport={exportFile}
           onSync={
